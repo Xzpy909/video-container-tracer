@@ -136,7 +136,12 @@ impl<P: Packets> Demuxer<P> {
         // The last key packet, and how many started in the same place.
         let mut last = (u64::MAX, 0);
         let mut is_first = P::HAS_ROUGH_CLOCK && from > self.segments[segment].position;
-        self.go_to(from);
+        // Key pictures of the PSP can lack a time, so this needs one from before them.
+        let from = match self.packs.is_psp() {
+            true => from.saturating_sub(FIRST_STEP),
+            false => from,
+        };
+        self.go_to(from.max(self.segments[segment].position));
         loop {
             let goes_on = self.read_item()?;
             while let Some(next) = self.frames.pop_front() {

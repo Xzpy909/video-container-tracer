@@ -104,11 +104,18 @@ pub enum Codec {
     Vp8,
     #[allow(missing_docs)]
     Vp9,
+    /// The version of H.263 in files of Vivo 2. That of Vivo 1 is [`Codec::H263`].
+    VivoVideo,
     /// Sorenson's version of H.263 in FLV (Sorenson Spark).
     SorensonH263,
-    /// On2 VP6 in FLV. The [configuration](Track::config) is a byte that tells how
-    /// many pixels to cut off: at the right side in the upper 4 bits, and at the
-    /// bottom in the others.
+    /// On2 VP3, from which Theora was made. Like VP5, it is in NSV.
+    Vp3,
+    #[allow(missing_docs)]
+    Vp5,
+    /// On2 VP6. In NSV there is no configuration, and the picture is upside down compared
+    /// to FLV. FFmpeg has two names for this, `vp6` and `vp6f`. In FLV, the
+    /// [configuration](Track::config) is a byte that tells how many pixels to cut off: at
+    /// the right side in the upper 4 bits, and at the bottom in the others.
     Vp6,
     /// VP6 with transparency. The same as VP6, but packets start with the size of
     /// the picture in 24 bits. A second one for the transparency follows it.
@@ -236,6 +243,21 @@ pub enum Codec {
     /// ATRAC3 of Sony, in RealAudio 8. The [configuration](Track::config) is as in
     /// the file.
     Atrac3,
+    /// G.723.1 for speech, as in files of Vivo.
+    G7231,
+    /// Siren 7, also known as G.722.1, as in files of Vivo 2. A packet is a frame of 40
+    /// bytes.
+    Siren,
+    /// ADX of CRI. The [configuration](Track::config) is the header of an ADX file.
+    /// Packets have whole blocks of all channels.
+    Adx,
+    /// HCA of CRI. The [configuration](Track::config) is the header of an HCA file, and
+    /// each packet is a frame.
+    Hca,
+    /// ATRAC3+ of Sony. Each packet is a frame with the header that it has in files of the
+    /// PSP: 0x0f, 0xd0, two bytes with the format, and four zeros. Most decoders need the
+    /// frame without these 8 bytes.
+    Atrac3Plus,
     /// RealAudio Lossless. The [configuration](Track::config) is the whole header
     /// from `LSD:` on.
     Ralf,
@@ -289,6 +311,7 @@ pub enum Codec {
     /// Text. In FLV it is in UTF-8, and the file does not tell how long to show it.
     /// In OGM, it is known how long, but not how the letters are coded. Often that
     /// is as it was usual on Windows in the country. There can be tags as in SRT.
+    /// In USM and NSV, both are known, and it is in UTF-8 in most files.
     Text,
     /// Lines of SSA and ASS. In NUT, packets are mostly as in Matroska: the number of the
     /// line, and then its fields without the times. In old files, they are whole lines, from
@@ -324,15 +347,15 @@ impl Codec {
         match self {
             H264 | H264Mvc | Hevc | Vvc | Av1 | Mpeg1Video | Mpeg2Video | Mpeg4Video | Vc1
             | MsMpeg4V1 | MsMpeg4V2 | MsMpeg4V3 | Wmv1 | Wmv2 | Wmv3 | H263 | Vp8 | Vp9 | Mjpeg
-            | Dv | Theora | Dirac | Uncompressed | SorensonH263 | Vp6 | Vp6Alpha | ScreenVideo
-            | ScreenVideo2 | Rv10 | Rv20 | Rv30 | Rv40 | Jpeg2000 | DnxHd | ProRes | CineForm
-            | CanopusHq | CanopusHqx | Ffv1 | BinkVideo | SmackerVideo | Flic | Anim => {
-                TrackKind::Video
-            }
+            | Vp3 | Vp5 | VivoVideo | Dv | Theora | Dirac | Uncompressed | SorensonH263 | Vp6
+            | Vp6Alpha | ScreenVideo | ScreenVideo2 | Rv10 | Rv20 | Rv30 | Rv40 | Jpeg2000
+            | DnxHd | ProRes | CineForm | CanopusHq | CanopusHqx | Ffv1 | BinkVideo
+            | SmackerVideo | Flic | Anim => TrackKind::Video,
             Aac | AacLatm | Mp3 | Ac3 | Eac3 | Ac4 | Dts | TrueHd | Opus | Pcm | Smpte302
             | Wma1 | Wma2 | WmaPro | WmaLossless | WmaVoice | Flac | Vorbis | Speex
             | Nellymoser | FlashAdpcm | ALaw | MuLaw | Ra144 | Ra288 | Cook | Sipr | Atrac3
-            | Ralf | BinkAudioDct | BinkAudioRdft | SmackerAudio => TrackKind::Audio,
+            | G7231 | Siren | Adx | Hca | Atrac3Plus | Ralf | BinkAudioDct | BinkAudioRdft
+            | SmackerAudio => TrackKind::Audio,
             Pgs | TextSt | DvbSubtitle | Teletext | DvdSubtitle | SvcdSubtitle | CvdSubtitle
             | Xsub | SubtitleFile | Text | Ssa | Kate | Cea608 | Cea708 => TrackKind::Subtitle,
             Vbi | Ancillary | Other => TrackKind::Other,
@@ -440,6 +463,13 @@ impl Track {
     ///
     /// For Bink and Smacker it is the number of the sound track, and 0 for the video.
     ///
+    /// For USM it is the number of the channel, and for sound 0x100 more, for video that
+    /// tells how transparent another one is 0x200 more, and for subtitles 0x300 more,
+    /// together with the number of the language, which the file does not explain.
+    ///
+    /// For NSV it is 0 for video, 1 for sound and 2 for subtitles. For VIVO it is 1 for
+    /// video, 3 for Siren and 4 for G.723.1.
+    ///
     /// For sound inside DV it is the same as that of the video.
     pub fn id(&self) -> u32 {
         self.id
@@ -469,7 +499,8 @@ impl Track {
 
     /// The four letters that stand for the codec of a video track in AVI, OGM, ASF,
     /// WTV or DVR-MS, such as `DX50`, or of a track in FLV with Enhanced RTMP, such as
-    /// `hvc1`, or in RealMedia, such as `cook`. For Bink and Smacker, it is the start of
+    /// `hvc1`, or in RealMedia, such as `cook`, or in NSV, such as
+    /// `VP61`. For Bink and Smacker, it is the start of
     /// the file, which has the version. In NUT all kinds of tracks can have them, and those
     /// for uncompressed contents have numbers among them.
     pub fn fourcc(&self) -> Option<[u8; 4]> {
@@ -540,7 +571,8 @@ impl Track {
 
     /// Whether the track is encrypted at the start of the file. Encrypted parts
     /// are left out. Tracks of ASF, WTV and DVR-MS files that are protected
-    /// with DRM have no packets.
+    /// with DRM have no packets. Most USM files do not say that they are encrypted, but it
+    /// shows in their contents.
     pub fn is_encrypted(&self) -> bool {
         self.is_encrypted
     }

@@ -16,10 +16,10 @@ use std::time::{Duration, Instant};
 use std::{env, fs, panic, thread};
 
 use common::{
-    Asf, Avi, AviIndex, Dv, Flv, Gxf, Lxf, Mxf, MxfEnd, NUT_INDEX, Nut, Ogg, ProgramStream, Pva,
-    Rm, Smacker, Stream, Ty, Wtv, anim, anim_frame, anim_header, anim_sound, archive, bink, flic,
-    flic_chunk, flic_picture, iff_chunk, media_type, mp2, mpeg2, pes, pes_with_extension,
-    protected,
+    Asf, Avi, AviIndex, Dv, Flv, Gxf, Lxf, Mxf, MxfEnd, NUT_INDEX, Nsv, Nut, Ogg, ProgramStream,
+    Pva, Rm, Smacker, Stream, Ty, Usm, Vivo, Wtv, anim, anim_frame, anim_header, anim_sound,
+    archive, bink, flic, flic_chunk, flic_picture, iff_chunk, media_type, mp2, mpeg2, pes,
+    pes_with_extension, protected, psmf,
 };
 use video_container_tracer::{Codec, Error, Format, Reader};
 
@@ -1046,6 +1046,147 @@ fn made_up_animation(random: &mut Random) -> Vec<u8> {
     }
 }
 
+/// Videos of the PSP.
+fn made_up_psmf(random: &mut Random) -> Vec<u8> {
+    const STARTS: [(u8, &[u8]); 6] = [
+        (0xe0, &[0, 0, 0, 1, 0x67, 66]),
+        (0xe0, &[0, 0, 0, 1, 0x65, 0x88]),
+        (0xe0, &[0, 0, 1, 0x41, 0x9a]),
+        (0xbd, &[0, 0, 0, 0, 0x0f, 0xd0, 0x28, 2, 0, 0, 0, 0]),
+        (0xbd, &[0, 0, 0, 9]),
+        (0xbd, &[0x40, 0, 0, 0]),
+    ];
+    let mut stream = ProgramStream::default();
+    let mut time = 0;
+    for _ in 0..=random.below(60) {
+        let (id, start) = STARTS[random.below(STARTS.len())];
+        let mut data = start.to_vec();
+        data.extend((0..random.below(60)).map(|_| random.below(256) as u8));
+        time = [time + 3003, time + 3003, time + 3003, 0, 1 << 32][random.below(5)];
+        stream.pack(time);
+        let shown = (random.below(4) == 0).then_some(time + 9000);
+        stream.packet(id, shown, &data);
+    }
+    psmf(&stream)
+}
+
+fn made_up_usm(random: &mut Random) -> Vec<u8> {
+    const STARTS: [&[u8]; 8] = [
+        &[0, 0, 1, 0, 0, 8, 0, 0, 0, 1, 1],
+        &[0, 0, 1, 0, 0, 24, 0, 0, 0, 1, 1],
+        &[0, 0, 0, 1, 0x67, 66],
+        &[0, 0, 0, 1, 0x65, 0x88],
+        &[5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x82],
+        &[0x80, 1, 0, 14],
+        &[0xff, 0xff, 1],
+        &[1, 2, 3, 4],
+    ];
+    let mut usm = Usm::new();
+    let codecs = [1, 5, 9, 2];
+    usm.video(
+        b"@SFV",
+        0,
+        codecs[random.below(4)],
+        [160, 90],
+        random.below(99) as u32,
+    );
+    if random.below(2) == 0 {
+        usm.video(b"@ALP", 0, codecs[random.below(4)], [160, 90], 0);
+    }
+    for channel in 0..random.below(3) as u8 {
+        let rate = [48000, 0, u32::MAX][random.below(3)];
+        usm.sound(
+            channel,
+            [2, 4, 7][random.below(3)],
+            rate,
+            random.below(9999) as u32,
+        );
+        let header = match random.below(3) {
+            0 => Usm::hca([0, 1, 56][random.below(3)]),
+            _ => Usm::adx(1 + random.below(3) as u8, 0),
+        };
+        usm.chunk(b"@SFA", channel, Usm::STREAM, [0, 30], &header);
+    }
+    let mut time = 0;
+    for _ in 0..random.below(80) {
+        let mut data = STARTS[random.below(STARTS.len())].to_vec();
+        let range = [32, 256][random.below(2)];
+        data.extend((0..random.below(900)).map(|_| random.below(range) as u8));
+        time = [time + 1, time + 1, time + 1, 0, u32::MAX - 1][random.below(5)];
+        let rate = [30, 30, 30, 0, 1][random.below(5)];
+        let id = [b"@SFV", b"@SFA", b"@SFA", b"@ALP", b"@SBT", b"@CUE"][random.below(6)];
+        match random.below(9) {
+            0 => usm.subtitle(random.below(300) as u32, time, 9, "Calypso"),
+            part => {
+                let part = if part == 1 { 2 } else { Usm::STREAM };
+                usm.chunk(id, random.below(2) as u8, part, [time, rate], &data);
+            }
+        }
+        time = time.min(1 << 31);
+    }
+    usm.data
+}
+
+fn made_up_nsv(random: &mut Random) -> Vec<u8> {
+    const VIDEO: [&[u8; 4]; 7] = [
+        b"VP31", b"VP50", b"VP61", b"XVID", b"H264", b"RGB3", b"NONE",
+    ];
+    const SOUND: [&[u8; 4]; 6] = [b"MP3 ", b"AAC ", b"PCM ", b"SPX ", b"AAV ", b"NONE"];
+    let mut nsv = Nsv::new(b"VP61", b"MP3 ", 30, 0);
+    if random.below(2) == 0 {
+        nsv.data = Nsv::header(random.below(3000) as u32, random.below(3000) as u32);
+    }
+    for number in 0..=random.below(80) {
+        if number == 0 || random.below(20) == 0 {
+            let codecs = [VIDEO[random.below(7)], SOUND[random.below(6)]];
+            let rate = random.below(256) as u8;
+            nsv.sync = Nsv::new(codecs[0], codecs[1], rate, random.below(1 << 16) as i16).sync;
+        }
+        let mut extras = Vec::new();
+        if random.below(9) == 0 {
+            let delay = random.below(1 << 16) as u16;
+            extras.push(Nsv::subtitles(&[("ENG", "Calypso", delay, u32::MAX)]));
+            extras.push(Nsv::subtitles(&[(["", "DEU"][random.below(2)], "", 0, 0)]));
+        }
+        let start: [&[u8]; 4] = [&[0, 0, 1, 0xb6, 0x90], &[0, 0, 1, 0xb6, 0x10], &[0x36], &[]];
+        let mut picture = start[random.below(4)].to_vec();
+        picture.extend((0..random.below(90)).map(|_| random.below(256) as u8));
+        let sound = match random.below(4) {
+            0 => vec![16, 2, 0x44, 0xac, 1, 2, 3],
+            1 => Vec::new(),
+            _ => mp2(0),
+        };
+        nsv.chunk(
+            number == 0 || random.below(9) == 0,
+            &extras,
+            &picture,
+            &sound,
+        );
+        if random.below(20) == 0 {
+            nsv.data.extend([1, 2, 3, 4]);
+        }
+    }
+    nsv.data
+}
+
+fn made_up_vivo(random: &mut Random) -> Vec<u8> {
+    let mut vivo = Vivo::default();
+    let version = ["Version:Vivo/1.00", "Version:Vivo/2.00"][random.below(2)];
+    let kind = ["TimestampType:relative", "TimestampType:absolute"][random.below(2)];
+    let unit = ["TimeUnitNumerator:4294967295", "TimeUnitNumerator:1000"][random.below(2)];
+    vivo.text(&[version, kind, unit, "TimeUnitDenominator:30", "Length:9999"]);
+    for _ in 0..random.below(80) {
+        let number = random.below(256) as u8;
+        let picture = Vivo::picture(number, random.below(4) == 0, number, 5 + random.below(300));
+        let sound: [&[&[u8]]; 3] = [&[], &[&[1; 40]], &[&[1; 24], &[2; 24]]];
+        vivo.video(number, &picture, sound[random.below(3)]);
+        if random.below(20) == 0 {
+            vivo.data.extend([0x82, number, 5, 1]);
+        }
+    }
+    vivo.data
+}
+
 fn damage(random: &mut Random, data: &mut Vec<u8>) {
     let end = match random.below(3) {
         0 => data.len().min(1000),
@@ -1134,7 +1275,7 @@ fn read_some(random: &mut Random, data: Vec<u8>) {
 
 fn round(seed: u64, clips: &[Vec<u8>]) -> Duration {
     let mut random = Random::new(seed);
-    let mut data = match random.below(17 * clips.len()) {
+    let mut data = match random.below(21 * clips.len()) {
         index if index < clips.len() => clips[index].clone(),
         index if index < 2 * clips.len() => made_up_program(&mut random),
         index if index < 3 * clips.len() => made_up_avi(&mut random),
@@ -1151,6 +1292,10 @@ fn round(seed: u64, clips: &[Vec<u8>]) -> Duration {
         index if index < 14 * clips.len() => made_up_nut(&mut random),
         index if index < 15 * clips.len() => made_up_y4m(&mut random),
         index if index < 16 * clips.len() => made_up_animation(&mut random),
+        index if index < 17 * clips.len() => made_up_psmf(&mut random),
+        index if index < 18 * clips.len() => made_up_usm(&mut random),
+        index if index < 19 * clips.len() => made_up_nsv(&mut random),
+        index if index < 20 * clips.len() => made_up_vivo(&mut random),
         // Larger than the others.
         index if index % 8 == 0 => made_up_dv(&mut random),
         _ => made_up_lxf(&mut random),

@@ -3,8 +3,8 @@ use std::io::{Read, Seek};
 use crate::source::Source;
 use crate::ts::layout::Layout;
 use crate::{
-    Result, Track, animation, asf, avi, dv, flv, media_center, mxf, nut, ogg, ps, pva, raw, rm,
-    server, tivo, ts, y4m,
+    Result, Track, animation, asf, avi, dv, flow, flv, media_center, mxf, nut, ogg, ps, pva, raw,
+    rm, server, tivo, ts, y4m,
 };
 
 /// The formats that this crate reads.
@@ -64,6 +64,14 @@ pub enum Format {
     Flic,
     /// ANIM of the Amiga, also with sound.
     Anim,
+    /// PSMF, the videos of Sony's PSP (`.pmf`).
+    Psmf,
+    /// USM of CRI, the videos in many games.
+    Usm,
+    /// NSV of Nullsoft, for television on the web.
+    Nsv,
+    /// VIVO, an early format for video on the web (`.viv`).
+    Vivo,
 }
 
 impl Format {
@@ -115,11 +123,15 @@ impl Format {
         if let Some(format) = animation::detect(start) {
             return Some(format);
         }
+        if let Some(format) = flow::detect(start) {
+            return Some(format);
+        }
         let layout = Layout::detect(start);
         let format = layout.map(|layout| layout.format());
         let format = format.or_else(|| ps::detect(start));
         let format = format.or_else(|| raw::detect(start).then_some(Format::MpegVideo));
-        format.or_else(|| dv::detect_later(start).then_some(Format::Dv))
+        let format = format.or_else(|| dv::detect_later(start).then_some(Format::Dv));
+        format.or_else(|| flow::detect_later(start))
     }
 }
 
@@ -153,6 +165,9 @@ enum Demuxer<R> {
     Nut(Box<nut::Demuxer<R>>),
     Y4m(Box<y4m::Demuxer<R>>),
     Animation(Box<animation::Demuxer<R>>),
+    Usm(Box<flow::Demuxer<flow::Usm<R>, flow::UsmState>>),
+    Nsv(Box<flow::Demuxer<flow::Nsv<R>, flow::NsvState>>),
+    Vivo(Box<flow::Demuxer<flow::Vivo<R>, flow::VivoState>>),
 }
 
 /// Calls a method of the demuxer.
@@ -176,6 +191,9 @@ macro_rules! demuxer {
             Demuxer::Nut($demuxer) => $call,
             Demuxer::Y4m($demuxer) => $call,
             Demuxer::Animation($demuxer) => $call,
+            Demuxer::Usm($demuxer) => $call,
+            Demuxer::Nsv($demuxer) => $call,
+            Demuxer::Vivo($demuxer) => $call,
         }
     };
     (ref $reader:expr, $demuxer:ident => $call:expr) => {
@@ -197,6 +215,9 @@ macro_rules! demuxer {
             Demuxer::Nut($demuxer) => $call,
             Demuxer::Y4m($demuxer) => $call,
             Demuxer::Animation($demuxer) => $call,
+            Demuxer::Usm($demuxer) => $call,
+            Demuxer::Nsv($demuxer) => $call,
+            Demuxer::Vivo($demuxer) => $call,
         }
     };
 }
@@ -219,14 +240,16 @@ pub struct Packet {
     /// the start of the program has a time before 0. If there is a picture for each
     /// eye, both have the same time.
     ///
+    /// In USM, H.264 is as in AVI. In PMF it can be missing for some pictures too.
+    ///
     /// The first packets of Opus in Ogg can have a time before 0, because all of
     /// what is decoded from there is thrown away.
     pub time: Option<i64>,
     /// When to decode it, if that is different from `time`. RealMedia, WTV, DVR-MS and
     /// NUT do not tell it.
     pub decode_time: Option<i64>,
-    /// How long it lasts. This is known for most sound, for subtitles in AVI, OGM
-    /// and Ogg, for captions in WTV and DVR-MS, for video in AVI, Ogg, DV, Bink, Smacker,
+    /// How long it lasts. This is known for most sound, for subtitles in AVI, OGM,
+    /// USM, NSV and Ogg, for captions in WTV and DVR-MS, for video in AVI, Ogg, DV, Bink, Smacker,
     /// FLIC, ANIM and Y4M, and for some video in ASF. In NUT, it is only known for
     /// uncompressed sound.
     pub duration: Option<i64>,
@@ -267,7 +290,8 @@ impl<R: Read + Seek> Reader<R> {
     ///
     /// For AVI it reads the index. If that is missing or damaged, it goes through
     /// the whole file, which can take a while. The same goes for NUT if it was written
-    /// without syncpoints, and for Y4M whose pictures are not at equal distances.
+    /// without syncpoints, and for Y4M whose pictures are not at equal distances,
+    /// for NSV and VIVO that do not tell how long they are, and for USM with subtitles.
     pub fn open(reader: R) -> Result<Reader<R>> {
         // Where the first packet of each format can be.
         const START: usize = 128 << 10;
@@ -305,7 +329,7 @@ impl<R: Read + Seek> Reader<R> {
                 let demuxer = media_center::Demuxer::open(source, format)?;
                 (format, Demuxer::MediaCenter(Box::new(demuxer)))
             }
-            Some(format @ (Format::MpegPs | Format::VideoCd)) => {
+            Some(format @ (Format::MpegPs | Format::VideoCd | Format::Psmf)) => {
                 let demuxer = ps::Demuxer::open(ps::Packs::open(source, format)?)?;
                 (format, Demuxer::Ps(Box::new(demuxer)))
             }
@@ -320,6 +344,18 @@ impl<R: Read + Seek> Reader<R> {
                     (format, Demuxer::Tivo(Box::new(demuxer)))
                 }
             },
+            Some(format @ Format::Usm) => {
+                let demuxer = flow::Demuxer::open(flow::Usm::open(source)?)?;
+                (format, Demuxer::Usm(Box::new(demuxer)))
+            }
+            Some(format @ Format::Nsv) => {
+                let demuxer = flow::Demuxer::open(flow::Nsv::open(source)?)?;
+                (format, Demuxer::Nsv(Box::new(demuxer)))
+            }
+            Some(format @ Format::Vivo) => {
+                let demuxer = flow::Demuxer::open(flow::Vivo::open(source)?)?;
+                (format, Demuxer::Vivo(Box::new(demuxer)))
+            }
             Some(format @ Format::Nut) => {
                 (format, Demuxer::Nut(Box::new(nut::Demuxer::open(source)?)))
             }
@@ -407,7 +443,10 @@ impl<R: Read + Seek> Reader<R> {
             | Demuxer::MediaCenter(_)
             | Demuxer::Nut(_)
             | Demuxer::Y4m(_)
-            | Demuxer::Animation(_) => &[],
+            | Demuxer::Animation(_)
+            | Demuxer::Usm(_)
+            | Demuxer::Nsv(_)
+            | Demuxer::Vivo(_) => &[],
         }
     }
 

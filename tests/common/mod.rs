@@ -2012,3 +2012,250 @@ pub fn anim_sound(channels: u8, sample_rate: u32) -> Vec<u8> {
 pub fn anim(frames: &[Vec<u8>]) -> Vec<u8> {
     iff_chunk(b"FORM", &[&b"ANIM"[..], &frames.concat()].concat())
 }
+
+/// Videos of the PSP, with one track of video and some of sound.
+pub fn psmf(stream: &ProgramStream) -> Vec<u8> {
+    const START: u32 = 0x800;
+    let mut out = b"PSMF0014".to_vec();
+    out.extend(START.to_be_bytes());
+    out.extend((stream.data.len() as u32).to_be_bytes());
+    out.resize(START as usize, 0);
+    out.extend(&stream.data);
+    out
+}
+
+/// USM that is being written.
+#[derive(Default)]
+pub struct Usm {
+    pub data: Vec<u8>,
+}
+
+impl Usm {
+    pub const STREAM: u8 = 0;
+    pub const HEADER: u8 = 1;
+
+    /// Starts with the table of the file.
+    pub fn new() -> Usm {
+        let mut usm = Usm::default();
+        let table = Usm::table(
+            "CRIUSF_DIR_STREAM",
+            &[("filesize", 0x800), ("stmid", 0x4053_4254)],
+        );
+        usm.chunk(b"CRID", 0, Usm::HEADER, [0, 30], &table);
+        usm
+    }
+
+    /// Adds a chunk, with its time and in how many parts of a second that is.
+    pub fn chunk(&mut self, id: &[u8; 4], channel: u8, part: u8, time: [u32; 2], data: &[u8]) {
+        let padding = data.len().next_multiple_of(0x20) - data.len();
+        self.data.extend(id);
+        let size = (0x18 + data.len() + padding) as u32;
+        self.data.extend(size.to_be_bytes());
+        self.data
+            .extend([0, 0x18, 0, padding as u8, channel, 0, 0, part]);
+        self.data.extend(time[0].to_be_bytes());
+        self.data.extend(time[1].to_be_bytes());
+        self.data.extend([0; 8]);
+        self.data.extend(data);
+        self.data.resize(self.data.len() + padding, 0);
+    }
+
+    /// A table with a row. Every other value is stored as one for all rows.
+    pub fn table(name: &str, values: &[(&str, u32)]) -> Vec<u8> {
+        let mut columns = Vec::new();
+        let mut row = Vec::new();
+        let mut strings = format!("<NULL>\0{name}\0").into_bytes();
+        for (index, (name, value)) in values.iter().enumerate() {
+            columns.push(if index % 2 == 0 { 0x54 } else { 0x34 });
+            columns.extend((strings.len() as u32).to_be_bytes());
+            let place = if index % 2 == 0 {
+                &mut row
+            } else {
+                &mut columns
+            };
+            place.extend(value.to_be_bytes());
+            strings.extend(name.as_bytes());
+            strings.push(0);
+        }
+        let rows = 24 + columns.len() as u32;
+        let texts = rows + row.len() as u32;
+        let end = texts + strings.len() as u32;
+        let mut out = b"@UTF".to_vec();
+        for number in [end, rows, texts, end, 7] {
+            out.extend(number.to_be_bytes());
+        }
+        out.extend((values.len() as u16).to_be_bytes());
+        out.extend((row.len() as u16).to_be_bytes());
+        out.extend(1u32.to_be_bytes());
+        out.extend([columns, row, strings].concat());
+        out
+    }
+
+    /// Declares video with some pictures in 1001/30000 seconds each.
+    pub fn video(&mut self, id: &[u8; 4], channel: u8, codec: u32, size: [u32; 2], count: u32) {
+        let values = [
+            ("width", size[0].next_multiple_of(16)),
+            ("height", size[1].next_multiple_of(16)),
+            ("mpeg_codec", codec),
+            ("disp_width", size[0]),
+            ("disp_height", size[1]),
+            ("total_frames", count),
+            ("framerate_n", 30000),
+            ("framerate_d", 1001),
+        ];
+        let table = Usm::table("VIDEO_HDRINFO", &values);
+        self.chunk(id, channel, Usm::HEADER, [0, 30], &table);
+    }
+
+    /// Adds a picture with a number.
+    pub fn picture(&mut self, id: &[u8; 4], channel: u8, number: u32, data: &[u8]) {
+        self.chunk(id, channel, Usm::STREAM, [number * 1001, 30000], data);
+    }
+
+    /// Declares sound.
+    pub fn sound(&mut self, channel: u8, codec: u32, rate: u32, samples: u32) {
+        let values = [
+            ("audio_codec", codec),
+            ("sampling_rate", rate),
+            ("total_samples", samples),
+        ];
+        let table = Usm::table("AUDIO_HDRINFO", &values);
+        self.chunk(b"@SFA", channel, Usm::HEADER, [0, 30], &table);
+    }
+
+    /// The header of ADX with 48000 Hz.
+    pub fn adx(channels: u8, flag: u8) -> Vec<u8> {
+        let mut out = vec![0x80, 0, 0, 0x1c, 3, 18, 4, channels, 0, 0, 0xbb, 0x80];
+        out.extend([0, 0, 0x10, 0, 1, 0xf4, 4, flag, 0, 0, 0, 0]);
+        out.resize(0x20 - 6, 0);
+        out.extend(b"(c)CRI");
+        out
+    }
+
+    /// The header of HCA with 48000 Hz and frames of 64 bytes.
+    pub fn hca(encryption: u8) -> Vec<u8> {
+        let mut out = b"HCA\0\x02\0\0\x36fmt\0\x02\0\xbb\x80\0\0\0\x10\0\0\0\0".to_vec();
+        out.extend(b"comp\0\x40\x01\x0f\x01\0\x80\x80\0\0\0\0ciph\0");
+        out.push(encryption);
+        out.extend([0; 8]);
+        out
+    }
+
+    /// Adds a subtitle, with its time and duration in milliseconds.
+    pub fn subtitle(&mut self, language: u32, time: u32, duration: u32, text: &str) {
+        let mut data = Vec::new();
+        for number in [language, 1000, time, duration, text.len() as u32 + 2] {
+            data.extend(number.to_le_bytes());
+        }
+        data.extend(text.as_bytes());
+        data.extend([0, 0]);
+        self.chunk(b"@SBT", 0, Usm::STREAM, [time, 1000], &data);
+    }
+}
+
+/// NSV that is being written.
+pub struct Nsv {
+    pub data: Vec<u8>,
+    /// The codecs, the size, the rate and how much later the sound is.
+    pub sync: Vec<u8>,
+}
+
+impl Nsv {
+    pub fn new(video: &[u8; 4], sound: &[u8; 4], rate: u8, delay: i16) -> Nsv {
+        let mut sync = [&b"NSVs"[..], video, sound].concat();
+        sync.extend([0x40, 1, 0xf0, 0, rate]);
+        sync.extend(delay.to_le_bytes());
+        Nsv {
+            data: Vec::new(),
+            sync,
+        }
+    }
+
+    /// The header of a file, which has its size and duration in milliseconds.
+    pub fn header(size: u32, duration: u32) -> Vec<u8> {
+        let mut out = b"NSVf".to_vec();
+        for number in [28, size, duration, 0, 0, 0] {
+            out.extend(number.to_le_bytes());
+        }
+        out
+    }
+
+    pub fn chunk(&mut self, has_sync: bool, extras: &[Vec<u8>], picture: &[u8], sound: &[u8]) {
+        match has_sync {
+            true => self.data.extend(&self.sync),
+            false => self.data.extend([0xef, 0xbe]),
+        }
+        let extra = extras.concat();
+        let size = extra.len() + picture.len();
+        self.data.push((size as u8) << 4 | extras.len() as u8);
+        self.data.extend(((size >> 4) as u16).to_le_bytes());
+        self.data.extend((sound.len() as u16).to_le_bytes());
+        self.data.extend([&extra, picture, sound].concat());
+    }
+
+    /// Subtitles, each with a language, a text, and in pictures how much later they start
+    /// and how long they last.
+    pub fn subtitles(subtitles: &[(&str, &str, u16, u32)]) -> Vec<u8> {
+        let mut data = Vec::new();
+        for (language, text, delay, duration) in subtitles {
+            let mut entry = format!("{language}\0{text}\0").into_bytes();
+            entry.extend(delay.to_le_bytes());
+            entry.extend(duration.to_le_bytes());
+            entry.extend([50, 95, 255, 255, 255, 0, 0]);
+            data.extend((entry.len() as u16).to_le_bytes());
+            data.extend(entry);
+        }
+        [&(data.len() as u16).to_le_bytes()[..], b"SUBT", &data].concat()
+    }
+}
+
+/// VIVO that is being written.
+#[derive(Default)]
+pub struct Vivo {
+    pub data: Vec<u8>,
+}
+
+impl Vivo {
+    pub fn text(&mut self, lines: &[&str]) {
+        let text = format!("\r\n{}\r\n", lines.join("\r\n"));
+        self.data.push(0);
+        self.size(text.len());
+        self.data.extend(text.as_bytes());
+    }
+
+    fn size(&mut self, size: usize) {
+        self.data.push(0x80 | (size >> 7) as u8);
+        self.data.push(size as u8 & 0x7f);
+    }
+
+    /// Starts a picture with the number of its unit of time.
+    pub fn picture(number: u8, is_key: bool, content: u8, size: usize) -> Vec<u8> {
+        let mut data = vec![content; size];
+        let kind = if is_key { 0 } else { 2 };
+        data[..5].copy_from_slice(&[0, 0, 0x80 | number >> 6, number << 2 | 2, 8 | kind]);
+        data
+    }
+
+    /// Adds a picture, with some sound between its parts.
+    pub fn video(&mut self, number: u8, picture: &[u8], sound: &[&[u8]]) {
+        let mut parts = picture.chunks_exact(128);
+        let mut sound = sound.iter();
+        for part in &mut parts {
+            self.data.push(0x10 | number & 15);
+            self.data.extend(part);
+            if let Some(sound) = sound.next() {
+                self.sound(sound);
+            }
+        }
+        self.data.push(0x20 | number & 15);
+        self.size(parts.remainder().len());
+        self.data.extend(parts.remainder());
+        sound.for_each(|sound| self.sound(sound));
+    }
+
+    /// Adds a frame of one of the two codecs.
+    pub fn sound(&mut self, frame: &[u8]) {
+        self.data.push(if frame.len() == 40 { 0x30 } else { 0x40 });
+        self.data.extend(frame);
+    }
+}

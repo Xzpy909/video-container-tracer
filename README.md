@@ -9,8 +9,9 @@ It is for the formats that [mkv-tracer](https://github.com/Xzpy909/mkv-tracer) a
 the MPEG family (transport streams, program streams, Video CDs and raw video),
 AVI, FLV, ASF (WMV and WMA), RealMedia, Ogg (OGV and OGM), raw DV, GXF, LXF,
 MXF, recordings of Windows Media Center (WTV and DVR-MS), TiVo, Topfield and PVA,
-animations of games and early computers (Bink, Smacker, FLIC and Amiga ANIM), and NUT
-and Y4M of FFmpeg and other free programs.
+animations of games and early computers (Bink, Smacker, FLIC and Amiga ANIM), other videos
+of games (PMF of the PSP and USM of CRI), early web video (NSV and VIVO), and NUT and Y4M
+of FFmpeg and other free programs.
 It is written from the public specifications: ISO/IEC 11172-1 and 13818-1
 (ITU-T H.222.0), ETSI EN 300 468, the
 AVI RIFF File Reference and the OpenDML extensions, Adobe's specification of FLV,
@@ -20,8 +21,8 @@ RDD 14 for GXF, SMPTE ST 377-1 and those that go with it for MXF, the NUT Open C
 Format, and those of the codecs. RealVideo and RealAudio have none that is
 public. What is needed of them here is known from FFmpeg and others who worked it out.
 OGM and LXF never had one either, so these parts follow real files, and those of
-ogmtools or what FFmpeg knows. The same goes for TiVo, PVA, WTV, Bink, Smacker and Y4M,
-and for what DVR-MS adds to ASF and FFmpeg to NUT.
+ogmtools or what FFmpeg knows. The same goes for TiVo, PVA, WTV, Bink, Smacker, PMF,
+USM, NSV, VIVO and Y4M, and for what DVR-MS adds to ASF and FFmpeg to NUT.
 
 ## What works
 
@@ -394,6 +395,80 @@ What is left out:
 - If the file does not tell how long a picture lasts, this is a guess: 1/14 seconds in
   FLIC, and 1/15 in ANIM
 
+### PMF of the PSP
+
+| | |
+|---|---|
+| Files | `.pmf`, the videos of games and menus on Sony's PSP |
+| Video | H.264 |
+| Sound | ATRAC3+, in several tracks if there are any |
+| Times | Of every picture, also where the file has none |
+| Seeking | To the last key picture before a time |
+
+Packets with sound keep the 8 bytes that come before each frame in these files, because
+they tell the size, channels and sample rate. Most decoders need the frame without them.
+
+What is left out:
+
+- Subtitles and other streams of UMD discs (`.mps`), which are tracks of the kind `Other`
+- The index and the parts for menus in the header
+
+### USM of CRI
+
+| | |
+|---|---|
+| Files | `.usm`, the videos in many games, also cut off or with damaged parts |
+| Video | MPEG-1, H.264, VP9. A second video that tells how transparent the first one is becomes a track of its own |
+| Sound | ADX and HCA, in all tracks. The header is in `Track::config` |
+| Subtitles | Text in all languages, with start and duration |
+| Times | Also with B-frames in MPEG-1 |
+| Seeking | To the last key picture before a time |
+
+The file has only a number for the language of subtitles. It is the last part of
+`Track::id`, which is `0x300` for the first one.
+
+Many games encrypt their videos, and most of these files do not say so. It shows in the
+contents. Video and sound are listed as encrypted then and have no packets, but the
+subtitles do, because they are never encrypted.
+
+What is left out:
+
+- Decryption
+- An encrypted file that has only VP9, without sound or with HCA that does not tell, is not
+  recognized
+- Presentation times of H.264 with B-frames, as in AVI
+- Cue points
+
+### NSV
+
+| | |
+|---|---|
+| Files | `.nsv` of Nullsoft, also recordings that start in the middle of a stream, cut off, or with damaged parts |
+| Video | VP3, VP5, VP6, MPEG-4 Part 2, H.264, uncompressed |
+| Sound | MP3, AAC, Speex, uncompressed |
+| Subtitles | Text, with language, start and duration |
+| Times | From counting pictures, because the file has none. The time of sound can be wrong by a few hundredths of a second |
+| Seeking | To the last key picture before a time. The first time, this reads the file up to there |
+
+What is left out:
+
+- Titles, and data other than subtitles
+- The position and color of subtitles
+
+### VIVO
+
+| | |
+|---|---|
+| Files | `.viv` of versions 1 and 2, also cut off or with damaged parts |
+| Video | H.263 in version 1, and Vivo's own kind of it in version 2 |
+| Sound | G.723.1 and Siren |
+| Times | Of every picture. The files have only the lower bits of them |
+| Seeking | To the last key picture before a time. In most files, only the first picture is a key |
+
+What is left out:
+
+- Titles and authors
+
 ### NUT
 
 | | |
@@ -437,6 +512,16 @@ What is left out:
   one is read correctly
 
 ### Tests with real files
+
+PMF was tried with 8 public files, USM with 2, NSV with 33 and VIVO with 56. Pictures and
+sound are the same as in FFmpeg, except for a zero that belongs to the next picture in a
+few places of PMF, and around damaged parts, where this library finds more. FFmpeg does not
+know the sound in PMF, but could decode what this library finds. The times of PMF and USM
+are the same too. In many files of NSV and VIVO, FFmpeg counts too little or too much time
+for some pictures. The times here fit the durations that the files tell. Seeking finds the
+right places. No USM with subtitles, H.264, VP9, HCA or encryption was found, so
+these were only tested with files made by hand, and with encrypted copies of the two real
+ones.
 
 NUT was tried with 5 public files and Y4M with 3. No others were found. In two NUT files and
 two Y4M files, the contents and times of all 5,200 packets are the same as in FFmpeg, and
@@ -574,7 +659,7 @@ cargo run --release --example packets -- clip.ts
 5. **Cameras and studios:** MXF, GXF, LXF, raw DV (done)
 6. **TV recordings:** WTV, DVR-MS, TiVo, Topfield, PVA (done)
 7. **Raw video:** NUT, Y4M (done)
-8. **Games and history:** Bink, Smacker, FLIC, Amiga ANIM (done), CRI, PSP, NSV, VIVO
+8. **Games and history:** Bink, Smacker, FLIC, Amiga ANIM, CRI, PSP, NSV, VIVO (done)
 
 `Reader`, `Track` and `Packet` are the same for all formats. What is special about
 a format is in a folder of its own, such as `src/ts` and `src/ps`. `src/frames`
@@ -582,10 +667,10 @@ divides streams into pictures and frames of sound, and `src/pes.rs` reads PES
 packets. `src/windows.rs` has the headers and codec names of Windows, which are also
 in WMV. `src/dv` reads frames of DV and the sound in them, also for AVI, and
 `src/server` reads both GXF and LXF, and `src/media_center` both WTV and DVR-MS.
-`src/animation` reads Bink, Smacker, FLIC and ANIM.
+`src/animation` reads Bink, Smacker, FLIC and ANIM, and `src/flow` USM, NSV and VIVO.
 `src/nut` and `src/y4m.rs` share nothing with the others but the names of codecs.
 `src/pva.rs` and `src/tivo` only find the packets of their formats, and `src/ps` does the
-rest. `src/lengths.rs` converts H.264, HEVC and VVC that are stored as in MP4.
+rest, also for PMF. `src/lengths.rs` converts H.264, HEVC and VVC that are stored as in MP4.
 
 ## Tests
 
@@ -594,7 +679,8 @@ rest. `src/lengths.rs` converts H.264, HEVC and VVC that are stored as in MP4.
 what FFmpeg reads from them. `tests/structure.rs` and `tests/program_stream.rs`
 build streams by hand for what FFmpeg does not write, and so do `tests/dv.rs`,
 `tests/server.rs`, `tests/mxf.rs`, `tests/recorders.rs`, `tests/media_center.rs`,
-`tests/animation.rs`, `tests/nut.rs` and `tests/y4m.rs`. One
+`tests/animation.rs`, `tests/nut.rs`, `tests/y4m.rs`, `tests/consoles.rs` and
+`tests/early_web.rs`. One
 clip, `clip.ogm`, comes from
 ogmtools.
 

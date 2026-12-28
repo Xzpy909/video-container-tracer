@@ -53,6 +53,7 @@ pub(super) enum Parser {
     Dts,
     /// With what the last frame with a header said.
     TrueHd(Header),
+    Atrac3Plus,
 }
 
 impl Parser {
@@ -64,6 +65,7 @@ impl Parser {
             Codec::Ac3 | Codec::Eac3 => Parser::Ac3,
             Codec::Dts => Parser::Dts,
             Codec::TrueHd => Parser::TrueHd(NOT_A_FRAME),
+            Codec::Atrac3Plus => Parser::Atrac3Plus,
             _ => return None,
         })
     }
@@ -79,6 +81,7 @@ impl Parser {
             Parser::Adts | Parser::Mpeg => byte == 0xff,
             Parser::Latm(_) => byte == 0x56,
             Parser::Ac3 => byte == 0x0b,
+            Parser::Atrac3Plus => byte == 0x0f,
             Parser::Dts => byte == 0x7f || byte == 0x64,
             // The first sign comes later.
             Parser::TrueHd(_) => true,
@@ -93,6 +96,7 @@ impl Parser {
             Parser::Latm(last) => latm(data, last),
             Parser::Mpeg => mpeg(data),
             Parser::Ac3 => ac3(data),
+            Parser::Atrac3Plus => atrac3_plus(data),
             Parser::Dts => dts(data),
             Parser::TrueHd(last) => true_hd(data, last, is_synced),
         }
@@ -344,6 +348,30 @@ fn ac3(data: &[u8]) -> Option<Header> {
         }
         _ => Some(NOT_A_FRAME),
     }
+}
+
+/// ATRAC3+ with the headers that it has in files of the PSP.
+fn atrac3_plus(data: &[u8]) -> Option<Header> {
+    const SIZE: usize = 8;
+    const RATES: [u32; 5] = [32000, 44100, 48000, 88200, 96000];
+    const CHANNELS: [u32; 8] = [0, 1, 2, 3, 4, 6, 7, 8];
+    let start: &[u8; SIZE] = data.first_chunk()?;
+    let &[0x0f, 0xd0, high, low, 0, 0, 0, 0] = start else {
+        return Some(NOT_A_FRAME);
+    };
+    let format = usize::from(u16::from_be_bytes([high, low]));
+    let channels = CHANNELS[format >> 10 & 7];
+    let Some(&sample_rate) = RATES.get(format >> 13).filter(|_| channels > 0) else {
+        return Some(NOT_A_FRAME);
+    };
+    Some(Header {
+        size: SIZE + (format & 0x3ff) * 8 + 8,
+        samples: 2048,
+        sample_rate,
+        channels,
+        is_key: true,
+        ..NOT_A_FRAME
+    })
 }
 
 /// DTS and its extensions (ETSI TS 102 114).
