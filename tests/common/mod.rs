@@ -1733,3 +1733,138 @@ pub fn protected(is_transport_stream: bool, stream: &[u8]) -> Vec<u8> {
     out.extend(stream);
     out
 }
+
+/// Bink with a number of the version, the rate, flags and ID of each sound track, and
+/// whether each frame is a key.
+pub fn bink(version: u8, sounds: &[(u16, u16, u32)], frames: &[(bool, Vec<u8>)]) -> Vec<u8> {
+    let extra = if version == b'k' { 4 } else { 0 };
+    let start = 44 + extra + sounds.len() * 12 + (frames.len() + 1) * 4;
+    let size = start + frames.iter().map(|frame| frame.1.len()).sum::<usize>();
+    let largest = frames.iter().map(|frame| frame.1.len()).max();
+    let count = frames.len() as u32;
+    let mut out = vec![b'B', b'I', b'K', version];
+    let numbers = [size as u32 - 8, count, largest.unwrap_or(0) as u32, count];
+    let numbers = numbers.into_iter().chain([640, 480, 25, 1, 0x1010_0000]);
+    let numbers: Vec<u32> = numbers.chain([sounds.len() as u32]).collect();
+    out.extend(numbers.iter().flat_map(|number| number.to_le_bytes()));
+    out.extend(vec![7; extra]);
+    out.extend(sounds.iter().flat_map(|_| 9999u32.to_le_bytes()));
+    for (rate, flags, _) in sounds {
+        out.extend([rate.to_le_bytes(), flags.to_le_bytes()].concat());
+    }
+    out.extend(sounds.iter().flat_map(|sound| sound.2.to_le_bytes()));
+    let mut place = start as u32;
+    for (is_key, data) in frames {
+        out.extend((place | u32::from(*is_key)).to_le_bytes());
+        place += data.len() as u32;
+    }
+    out.extend(place.to_le_bytes());
+    out.extend(frames.iter().flat_map(|frame| &frame.1));
+    out
+}
+
+/// Smacker that is being written.
+#[derive(Default)]
+pub struct Smacker {
+    /// As in the header.
+    pub time: i32,
+    pub flags: u32,
+    pub sounds: [u32; 7],
+    /// Whether each frame is a key, what it has, and its contents.
+    pub frames: Vec<(bool, u8, Vec<u8>)>,
+}
+
+impl Smacker {
+    pub const TREES: [u8; 5] = [5, 4, 3, 2, 1];
+
+    pub fn write(&self) -> Vec<u8> {
+        let count = self.frames.len() as u32 - (self.flags & 1);
+        let mut out = b"SMK2".to_vec();
+        let trees = [Self::TREES.len() as u32, 11, 12, 13, 14];
+        let numbers = [320, 200, count, self.time as u32, self.flags];
+        let numbers = numbers.into_iter().chain([0; 7]).chain(trees);
+        let numbers: Vec<u32> = numbers.chain(self.sounds).chain([0]).collect();
+        let mut add = |number: u32| out.extend(number.to_le_bytes());
+        numbers.into_iter().for_each(&mut add);
+        for (is_key, _, data) in &self.frames {
+            assert!(data.len() % 4 == 0);
+            add(data.len() as u32 | u32::from(*is_key));
+        }
+        out.extend(self.frames.iter().map(|frame| frame.1));
+        out.extend(Self::TREES);
+        out.extend(self.frames.iter().flat_map(|frame| &frame.2));
+        out
+    }
+}
+
+/// A chunk of FLIC.
+pub fn flic_chunk(kind: u16, data: &[u8]) -> Vec<u8> {
+    let size = 6 + data.len() as u32;
+    [&size.to_le_bytes()[..], &kind.to_le_bytes(), data].concat()
+}
+
+/// A picture of FLIC with the chunks inside.
+pub fn flic_picture(chunks: &[(u16, &[u8])]) -> Vec<u8> {
+    let mut data = (chunks.len() as u16).to_le_bytes().to_vec();
+    data.extend([0; 8]);
+    for (kind, contents) in chunks {
+        data.extend(flic_chunk(*kind, contents));
+    }
+    flic_chunk(0xf1fa, &data)
+}
+
+/// FLIC with a number that tells which kind, a number of pictures, how long they last,
+/// and chunks.
+pub fn flic(kind: u16, count: u16, time: u32, chunks: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = vec![0; 128];
+    for (at, number) in [(4, kind), (6, count), (8, 320), (10, 200), (12, 8)] {
+        out[at..at + 2].copy_from_slice(&number.to_le_bytes());
+    }
+    out[16..20].copy_from_slice(&time.to_le_bytes());
+    (out[38], out[40]) = (6, 5);
+    out.extend(chunks.concat());
+    let size = out.len() as u32;
+    out[..4].copy_from_slice(&size.to_le_bytes());
+    out
+}
+
+/// A chunk of IFF.
+pub fn iff_chunk(name: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let size = data.len() as u32;
+    let mut out = [&name[..], &size.to_be_bytes(), data].concat();
+    out.resize(out.len().next_multiple_of(2), 0);
+    out
+}
+
+/// A frame of ANIM with a header, if there is a time, and other chunks.
+pub fn anim_frame(time: Option<u32>, chunks: &[Vec<u8>]) -> Vec<u8> {
+    let mut data = b"ILBM".to_vec();
+    if let Some(time) = time {
+        let mut header = [0; 40];
+        header[0] = 5;
+        header[14..18].copy_from_slice(&time.to_be_bytes());
+        data.extend(iff_chunk(b"ANHD", &header));
+    }
+    data.extend(chunks.concat());
+    iff_chunk(b"FORM", &data)
+}
+
+/// `BMHD` for 320x200 pixels in 32 colors.
+pub fn anim_header() -> Vec<u8> {
+    let header = [
+        1, 64, 0, 200, 0, 0, 0, 0, 5, 0, 1, 0, 0, 0, 20, 22, 1, 64, 0, 200,
+    ];
+    iff_chunk(b"BMHD", &header)
+}
+
+/// `SXHD` for sound with 8 bits.
+pub fn anim_sound(channels: u8, sample_rate: u32) -> Vec<u8> {
+    let mut header = [0; 22];
+    (header[0], header[15]) = (8, channels);
+    header[16..20].copy_from_slice(&sample_rate.to_be_bytes());
+    iff_chunk(b"SXHD", &header)
+}
+
+pub fn anim(frames: &[Vec<u8>]) -> Vec<u8> {
+    iff_chunk(b"FORM", &[&b"ANIM"[..], &frames.concat()].concat())
+}

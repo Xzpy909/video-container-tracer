@@ -3,7 +3,8 @@ use std::io::{Read, Seek};
 use crate::source::Source;
 use crate::ts::layout::Layout;
 use crate::{
-    Result, Track, asf, avi, dv, flv, media_center, mxf, ogg, ps, pva, raw, rm, server, tivo, ts,
+    Result, Track, animation, asf, avi, dv, flv, media_center, mxf, ogg, ps, pva, raw, rm, server,
+    tivo, ts,
 };
 
 /// The formats that this crate reads.
@@ -51,6 +52,14 @@ pub enum Format {
     /// Recordings of TiVo. Those that were copied to a computer (`.TiVo`) are encrypted,
     /// so their tracks have no packets.
     Tivo,
+    /// Bink of RAD Game Tools, versions 1.x. Bink 2 (`.bk2`) is another format.
+    Bink,
+    /// Smacker of RAD Game Tools, from before Bink.
+    Smacker,
+    /// FLI and FLC of Autodesk Animator, also as in some games.
+    Flic,
+    /// ANIM of the Amiga, also with sound.
+    Anim,
 }
 
 impl Format {
@@ -93,6 +102,9 @@ impl Format {
         if tivo::detect(start) {
             return Some(Format::Tivo);
         }
+        if let Some(format) = animation::detect(start) {
+            return Some(format);
+        }
         let layout = Layout::detect(start);
         let format = layout.map(|layout| layout.format());
         let format = format.or_else(|| ps::detect(start));
@@ -128,6 +140,7 @@ enum Demuxer<R> {
     MediaCenter(Box<media_center::Demuxer<R>>),
     Pva(Box<ps::Demuxer<pva::Packets<R>>>),
     Tivo(Box<ps::Demuxer<tivo::Records<R>>>),
+    Animation(Box<animation::Demuxer<R>>),
 }
 
 /// Calls a method of the demuxer.
@@ -148,6 +161,7 @@ macro_rules! demuxer {
             Demuxer::MediaCenter($demuxer) => $call,
             Demuxer::Pva($demuxer) => $call,
             Demuxer::Tivo($demuxer) => $call,
+            Demuxer::Animation($demuxer) => $call,
         }
     };
     (ref $reader:expr, $demuxer:ident => $call:expr) => {
@@ -166,6 +180,7 @@ macro_rules! demuxer {
             Demuxer::MediaCenter($demuxer) => $call,
             Demuxer::Pva($demuxer) => $call,
             Demuxer::Tivo($demuxer) => $call,
+            Demuxer::Animation($demuxer) => $call,
         }
     };
 }
@@ -195,7 +210,7 @@ pub struct Packet {
     /// do not tell it.
     pub decode_time: Option<i64>,
     /// How long it lasts. This is known for most sound, for subtitles in AVI, OGM
-    /// and Ogg, for captions in WTV and DVR-MS, for video in AVI, Ogg and DV, and for some video in ASF.
+    /// and Ogg, for captions in WTV and DVR-MS, for video in AVI, Ogg, DV, Bink, Smacker, FLIC and ANIM, and for some video in ASF.
     pub duration: Option<i64>,
     /// How much of the start of the decoded sound to throw away.
     pub trim_start: i64,
@@ -286,6 +301,10 @@ impl<R: Read + Seek> Reader<R> {
                     (format, Demuxer::Tivo(Box::new(demuxer)))
                 }
             },
+            Some(format @ (Format::Bink | Format::Smacker | Format::Flic | Format::Anim)) => {
+                let demuxer = animation::Demuxer::open(source, format)?;
+                (format, Demuxer::Animation(Box::new(demuxer)))
+            }
             Some(format @ Format::MpegVideo) => {
                 (format, Demuxer::Raw(Box::new(raw::Demuxer::open(source)?)))
             }
@@ -360,7 +379,8 @@ impl<R: Read + Seek> Reader<R> {
             | Demuxer::Dv(_)
             | Demuxer::Server(_)
             | Demuxer::Mxf(_)
-            | Demuxer::MediaCenter(_) => &[],
+            | Demuxer::MediaCenter(_)
+            | Demuxer::Animation(_) => &[],
         }
     }
 
