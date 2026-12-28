@@ -1,0 +1,29 @@
+#!/bin/sh
+# Makes the clips in this folder with FFmpeg from its synthetic sources, and for
+# each a list of its packets as ffprobe reads them: stream, time, decoding time,
+# size, flags (K for a key packet) and CRC-32.
+set -eu
+cd "$(dirname "$0")"
+
+make() { # file, then options for the output
+    file=$1
+    shift
+    ffmpeg -v error -y -f lavfi -i testsrc2=size=64x48:rate=25:duration=2 \
+        -f lavfi -i sine=frequency=440:sample_rate=48000:duration=2 \
+        -fflags +bitexact -flags:v +bitexact -flags:a +bitexact "$@" "$file"
+    ffprobe -v error -show_data_hash crc32 -of compact=p=0:nk=1 -show_entries \
+        packet=stream_index,pts,dts,size,flags,data_hash "$file" |
+        sed 's/CRC32://; s/|/ /g; s/ *$//' >"$file.packets"
+}
+
+h264="-c:v libx264 -preset slow -crf 40 -g 12 -bf 2 -pix_fmt yuv420p"
+
+# As in a broadcast, with a name and a language.
+make clip.ts $h264 -c:a aac -b:a 24k -metadata:s:a language=fre \
+    -metadata service_name=Moonforge -metadata service_provider=Calypso
+# Interlaced MPEG-2, and MP2.
+make mpeg2.ts -c:v mpeg2video -b:v 60k -g 12 -bf 2 -flags +ildct+ilme \
+    -aspect 16:9 -c:a mp2 -ac 1 -b:a 32k
+# As on a Blu-ray disc: AC-3 and uncompressed sound.
+make clip.m2ts $h264 -map 0 -map 1 -map 1 -mpegts_m2ts_mode 1 -c:a:0 ac3 -b:a:0 96k \
+    -c:a:1 pcm_bluray -ac:a:1 1 -t 0.6
