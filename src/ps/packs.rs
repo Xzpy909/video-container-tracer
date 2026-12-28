@@ -27,10 +27,65 @@ const PACK: u8 = 0xba;
 const END: u8 = 0xb9;
 const MAP: u8 = 0xbc;
 const PADDING: u8 = 0xbe;
-pub(super) const PRIVATE_1: u8 = 0xbd;
+pub(crate) const PRIVATE_1: u8 = 0xbd;
 pub(super) const EXTENDED: u8 = 0xfd;
 
-pub(super) struct Packs<R> {
+/// Where the packets come from. Other formats have the same kind of contents in
+/// packets of their own.
+pub(crate) trait Packets {
+    /// Whether the stream ID tells all. In program streams, private streams can have
+    /// several tracks, with a header that tells which.
+    const IS_PLAIN: bool;
+
+    /// Whether the clock comes from the times of pictures and sound, which are not quite
+    /// in order.
+    const HAS_ROUGH_CLOCK: bool;
+
+    /// The size of everything, in the same units as positions.
+    fn length(&self) -> u64;
+
+    /// Where a position is in the file.
+    fn offset(&self, position: u64) -> u64;
+
+    /// The contents of the last item.
+    fn contents(&self, range: Range<usize>) -> &[u8];
+
+    /// Reads what is at a position, or after it if there is something else, and
+    /// moves the position after it. Returns `None` at the end.
+    fn next(&mut self, position: &mut u64) -> Result<Option<Item>>;
+
+    /// Finds the first item with a clock from a position on.
+    fn find_pack(&mut self, mut position: u64) -> Result<Option<(u64, Pack)>> {
+        /// Damaged files may have no clock for long.
+        const FAR: u64 = 4 << 20;
+        let end = position.saturating_add(FAR);
+        while position < end {
+            let Some(item) = self.next(&mut position)? else {
+                break;
+            };
+            if let Some(pack) = item.pack {
+                return Ok(Some((item.position, pack)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The next clock from a position on, if it is close.
+    fn next_clock(&mut self, mut position: u64) -> Result<Option<u64>> {
+        for _ in 0..64 {
+            match self.next(&mut position)? {
+                Some(Item {
+                    pack: Some(pack), ..
+                }) => return Ok(Some(pack.clock)),
+                Some(_) => {}
+                None => break,
+            }
+        }
+        Ok(None)
+    }
+}
+
+pub(crate) struct Packs<R> {
     source: Source<R>,
     /// Where the sectors start, if there are any.
     sectors: Option<u64>,
@@ -41,19 +96,20 @@ pub(super) struct Packs<R> {
 }
 
 /// A pack header or a packet.
-pub(super) struct Item {
+pub(crate) struct Item {
     pub position: u64,
     /// Where the next one starts.
     pub end: u64,
     pub kind: Kind,
+    /// The clock, if there is one here.
+    pub pack: Option<Pack>,
     /// Whether something before it was skipped.
     pub is_after_gap: bool,
     /// Whether its end is missing.
     pub is_cut: bool,
 }
 
-pub(super) enum Kind {
-    Pack(Pack),
+pub(crate) enum Kind {
     /// The program stream map, which is in this part of `Packs::contents`.
     Map(Range<usize>),
     /// The stream ID, and where the contents are.
@@ -62,7 +118,7 @@ pub(super) enum Kind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Pack {
+pub(crate) struct Pack {
     /// When it arrives, in units of 1/90000 seconds.
     pub clock: u64,
     /// The highest number of bytes in a second.
@@ -97,9 +153,17 @@ fn pack(data: &[u8]) -> Option<(Pack, usize)> {
     Some((Pack { clock, rate }, 14))
 }
 
+/// How many bytes without a meaning follow a pack header of this size.
+fn stuffing(data: &[u8], size: usize) -> usize {
+    match size {
+        14 => usize::from(data.get(13).map_or(0, |byte| byte & 7)),
+        _ => 0,
+    }
+}
+
 /// Reads the header of a packet of MPEG-1, which can be mixed with those of
 /// MPEG-2.
-fn packet(data: &[u8]) -> Parsed {
+pub(crate) fn packet(data: &[u8]) -> Parsed {
     let Some(&[_, _, _, id, high, low]) = data.first_chunk() else {
         return Parsed::Incomplete;
     };
@@ -172,7 +236,7 @@ fn chain(data: &[u8], mut at: usize) -> usize {
         }
         at += match (rest[3], pack(rest)) {
             (PACK, None) => return count,
-            (PACK, Some((_, size))) => size,
+            (PACK, Some((_, size))) => size + stuffing(rest, size),
             (END, _) => 4,
             _ if rest.len() < 6 => return count + 1,
             _ => size_of(rest),
@@ -247,22 +311,6 @@ impl<R: Read + Seek> Packs<R> {
         Ok(packs)
     }
 
-    /// Size of the program stream.
-    pub fn length(&self) -> u64 {
-        self.length
-    }
-
-    /// Where a position in the program stream is in the file.
-    pub fn offset(&self, position: u64) -> u64 {
-        match self.sectors {
-            Some(first) => {
-                let sector = first + position / CONTENTS_SIZE * SECTOR;
-                sector + CONTENTS.start as u64 + position % CONTENTS_SIZE
-            }
-            None => position,
-        }
-    }
-
     /// Reads as much of the program stream as fits into `data`, or less at the
     /// end.
     fn read_at(&mut self, position: u64, data: &mut [u8]) -> Result<usize> {
@@ -304,38 +352,6 @@ impl<R: Read + Seek> Packs<R> {
         Ok(())
     }
 
-    /// The contents of the last item.
-    pub fn contents(&self, range: Range<usize>) -> &[u8] {
-        &self.buffer[range]
-    }
-
-    /// Reads what is at a position, or after it if there is something else, and
-    /// moves the position after it. Returns `None` at the end.
-    pub fn next(&mut self, position: &mut u64) -> Result<Option<Item>> {
-        let mut is_after_gap = false;
-        loop {
-            self.fill(*position, 14)?;
-            if self.buffer.len() < 4 {
-                return Ok(None);
-            }
-            if is_start(&self.buffer) {
-                if let Some(mut item) = self.item(*position)? {
-                    item.is_after_gap = is_after_gap;
-                    *position = item.end;
-                    return Ok(Some(item));
-                }
-                *position += 4;
-                is_after_gap = true;
-            }
-            let Some((found, is_empty)) = self.search(*position, false)? else {
-                *position = self.length;
-                return Ok(None);
-            };
-            is_after_gap |= !is_empty;
-            *position = found;
-        }
-    }
-
     /// Reads what starts at a position, whose start is in the buffer. Returns
     /// `None` if it is not valid.
     fn item(&mut self, position: u64) -> Result<Option<Item>> {
@@ -343,18 +359,20 @@ impl<R: Read + Seek> Packs<R> {
             position,
             end: position + size as u64,
             kind,
+            pack: None,
             is_after_gap: false,
             is_cut: false,
         };
         let id = self.buffer[3];
         if id == PACK {
-            let Some((pack, mut size)) = pack(&self.buffer) else {
+            let Some((pack, size)) = pack(&self.buffer) else {
                 return Ok(None);
             };
-            if size == 14 {
-                size += usize::from(self.buffer.get(13).map_or(0, |byte| byte & 7));
-            }
-            return Ok(Some(item(size, Kind::Pack(pack))));
+            let size = size + stuffing(&self.buffer, size);
+            return Ok(Some(Item {
+                pack: Some(pack),
+                ..item(size, Kind::Other)
+            }));
         }
         if id == END {
             return Ok(Some(item(4, Kind::Other)));
@@ -460,29 +478,61 @@ impl<R: Read + Seek> Packs<R> {
             position += at as u64;
         }
     }
+}
 
-    /// Finds the first pack from a position on.
-    pub fn find_pack(&mut self, position: u64) -> Result<Option<(u64, Pack)>> {
+impl<R: Read + Seek> Packets for Packs<R> {
+    const IS_PLAIN: bool = false;
+    const HAS_ROUGH_CLOCK: bool = false;
+
+    fn length(&self) -> u64 {
+        self.length
+    }
+
+    fn offset(&self, position: u64) -> u64 {
+        match self.sectors {
+            Some(first) => {
+                let sector = first + position / CONTENTS_SIZE * SECTOR;
+                sector + CONTENTS.start as u64 + position % CONTENTS_SIZE
+            }
+            None => position,
+        }
+    }
+
+    fn contents(&self, range: Range<usize>) -> &[u8] {
+        &self.buffer[range]
+    }
+
+    fn next(&mut self, position: &mut u64) -> Result<Option<Item>> {
+        let mut is_after_gap = false;
+        loop {
+            self.fill(*position, 14)?;
+            if self.buffer.len() < 4 {
+                return Ok(None);
+            }
+            if is_start(&self.buffer) {
+                if let Some(mut item) = self.item(*position)? {
+                    item.is_after_gap = is_after_gap;
+                    *position = item.end;
+                    return Ok(Some(item));
+                }
+                *position += 4;
+                is_after_gap = true;
+            }
+            let Some((found, is_empty)) = self.search(*position, false)? else {
+                *position = self.length;
+                return Ok(None);
+            };
+            is_after_gap |= !is_empty;
+            *position = found;
+        }
+    }
+
+    fn find_pack(&mut self, position: u64) -> Result<Option<(u64, Pack)>> {
         let Some((position, _)) = self.search(position, true)? else {
             return Ok(None);
         };
         self.fill(position, 14)?;
         Ok(pack(&self.buffer).map(|(pack, _)| (position, pack)))
-    }
-
-    /// The clock of the next pack from a position on, if it is close.
-    pub fn next_clock(&mut self, mut position: u64) -> Result<Option<u64>> {
-        for _ in 0..64 {
-            match self.next(&mut position)? {
-                Some(Item {
-                    kind: Kind::Pack(pack),
-                    ..
-                }) => return Ok(Some(pack.clock)),
-                Some(_) => {}
-                None => break,
-            }
-        }
-        Ok(None)
     }
 }
 

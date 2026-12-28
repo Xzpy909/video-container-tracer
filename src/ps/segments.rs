@@ -4,9 +4,7 @@
 //! that each start with their own time. This finds out where, so that the times
 //! go on over all of them.
 
-use std::io::{Read, Seek};
-
-use super::{Demuxer, Found, PROBE, Start};
+use super::{Demuxer, Found, PROBE, Packets, Start};
 use crate::pes::nanoseconds;
 use crate::{Result, TrackKind};
 
@@ -46,8 +44,18 @@ pub(super) struct Segment {
     full_length: Option<i64>,
 }
 
+/// How much earlier the time of something can be than that of what comes before it, if
+/// there is no other clock.
+const MAX_DISORDER: u64 = 5 * 90_000;
+
 /// Whether the clock starts again between two packs that follow each other.
-pub(super) fn is_jump(last: u64, clock: u64) -> bool {
+pub(super) fn is_jump<P: Packets>(last: u64, clock: u64) -> bool {
+    if P::HAS_ROUGH_CLOCK {
+        // At the end of its range it goes on from 0, for sound and video in turn.
+        const RANGE: u64 = 1 << 33;
+        let ahead = clock.wrapping_sub(last) % RANGE;
+        return ahead > MAX_STEP && ahead < RANGE - MAX_DISORDER;
+    }
     clock < last || clock > last + MAX_STEP
 }
 
@@ -82,7 +90,7 @@ impl Extent {
     }
 }
 
-impl<R: Read + Seek> Demuxer<R> {
+impl<P: Packets> Demuxer<P> {
     pub(super) fn segment_at(&self, position: u64) -> usize {
         let after = self
             .segments
@@ -99,7 +107,7 @@ impl<R: Read + Seek> Demuxer<R> {
     /// Whether the pack after one with a new clock has a clock that fits.
     pub(super) fn is_confirmed(&mut self, clock: u64, end: u64) -> Result<bool> {
         let next = self.packs.next_clock(end)?;
-        Ok(next.is_none_or(|next| !is_jump(clock, next)))
+        Ok(next.is_none_or(|next| !is_jump::<P>(clock, next)))
     }
 
     /// Finds the places where the clock starts again.
@@ -162,10 +170,10 @@ impl<R: Read + Seek> Demuxer<R> {
             if item.position > to {
                 break;
             }
-            let super::Kind::Pack(pack) = item.kind else {
+            let Some(pack) = item.pack else {
                 continue;
             };
-            if last.is_some_and(|last| is_jump(last, pack.clock)) {
+            if last.is_some_and(|last| is_jump::<P>(last, pack.clock)) {
                 if !self.is_confirmed(pack.clock, item.end)? {
                     continue;
                 }

@@ -1409,3 +1409,151 @@ impl Lxf {
         self.packet(1, time, units, &more, &channels.concat());
     }
 }
+
+/// A PVA file that is being written.
+#[derive(Default)]
+pub struct Pva {
+    pub data: Vec<u8>,
+    counters: [u8; 2],
+}
+
+impl Pva {
+    fn packet(&mut self, stream: u8, flags: u8, contents: &[u8]) {
+        let counter = &mut self.counters[usize::from(stream) - 1];
+        self.data
+            .extend([b'A', b'V', stream, *counter, 0x55, flags]);
+        self.data.extend((contents.len() as u16).to_be_bytes());
+        self.data.extend(contents);
+        *counter = counter.wrapping_add(1);
+    }
+
+    /// Adds a picture with a time in units of 1/90000 seconds, in packets of up to `size`
+    /// bytes.
+    pub fn video(&mut self, time: u64, data: &[u8], size: usize) {
+        for (index, part) in data.chunks(size).enumerate() {
+            match index {
+                0 => self.packet(1, 0x10, &[&(time as u32).to_be_bytes(), part].concat()),
+                _ => self.packet(1, 0, part),
+            }
+        }
+    }
+
+    /// Adds a PES packet with sound.
+    pub fn sound(&mut self, id: u8, time: u64, data: &[u8], size: usize) {
+        let mut pes = pes(Some(time), data);
+        pes[3] = id;
+        for (index, part) in pes.chunks(size).enumerate() {
+            self.packet(2, if index == 0 { 0x10 } else { 0 }, part);
+        }
+    }
+}
+
+/// A recording of TiVo that is being written.
+#[derive(Default)]
+pub struct Ty {
+    pub data: Vec<u8>,
+    /// The entries and the contents of the chunk that is not full.
+    list: Vec<u8>,
+    contents: Vec<u8>,
+}
+
+impl Ty {
+    pub const CHUNK: usize = 128 << 10;
+
+    /// The chunk that describes a part of a recording.
+    pub fn master(&mut self) {
+        self.end_chunk();
+        self.data
+            .extend([0xf5, 0x46, 0x7a, 0xbd, 0, 0, 0, 2, 0, 2, 0, 0]);
+        self.data
+            .resize(self.data.len().next_multiple_of(Ty::CHUNK), 0);
+    }
+
+    pub fn end_chunk(&mut self) {
+        if self.list.is_empty() {
+            return;
+        }
+        let count = (self.list.len() / 16) as u16;
+        self.data.extend(count.to_le_bytes());
+        self.data.extend([0, 0x80]);
+        self.data.append(&mut self.list);
+        self.data.append(&mut self.contents);
+        self.data
+            .resize(self.data.len().next_multiple_of(Ty::CHUNK), 0);
+    }
+
+    fn entry(&mut self, value: u32, part: u8, kind: u8) {
+        if 4 + self.list.len() + 16 + self.contents.len() >= Ty::CHUNK {
+            self.end_chunk();
+        }
+        let start = (value << 4 | u32::from(part)).to_be_bytes();
+        self.list.extend(&start[1..]);
+        self.list.push(kind);
+        self.list.extend([0; 12]);
+    }
+
+    pub fn record(&mut self, part: u8, kind: u8, data: &[u8]) {
+        if 4 + self.list.len() + 16 + self.contents.len() + data.len() > Ty::CHUNK {
+            self.end_chunk();
+        }
+        self.entry(data.len() as u32, part, kind);
+        self.contents.extend(data);
+    }
+
+    pub fn captions(&mut self, field: u8, pair: [u8; 2]) {
+        self.entry(0x80000 | u32::from(u16::from_be_bytes(pair)), 14, field);
+    }
+
+    /// Adds a picture of MPEG-2, whose headers are in records of their own.
+    pub fn video(&mut self, time: u64, data: &[u8]) {
+        let mut header = pes(Some(time), &[]);
+        header[3..6].copy_from_slice(&[0xe0, 0, 0]);
+        let find = |code: u8| data.windows(4).position(|start| start == [0, 0, 1, code]);
+        let picture = find(0).unwrap();
+        let kind = [0, 8, 10, 11][usize::from(data[picture + 5] >> 3 & 7)];
+        if picture == 0 {
+            self.record(kind, 0xe0, &[&header, data].concat());
+            return;
+        }
+        let group = find(0xb8).unwrap_or(picture);
+        self.record(7, 0xe0, &[&header, &data[..group]].concat());
+        self.record(12, 0xe0, &data[group..picture]);
+        self.record(kind, 0xe0, &data[picture..]);
+    }
+
+    pub fn sound(&mut self, part: u8, id: u8, time: u64, data: &[u8]) {
+        let mut pes = pes(Some(time), data);
+        pes[3] = id;
+        self.record(part, 0xc0, &pes);
+    }
+}
+
+/// A TAR archive with some files.
+pub fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (name, data) in files {
+        let mut header = name.as_bytes().to_vec();
+        header.resize(512, 0);
+        header[124..135].copy_from_slice(format!("{:011o}", data.len()).as_bytes());
+        header[156] = b'0';
+        header[148..156].fill(b' ');
+        let sum: u32 = header.iter().map(|&byte| u32::from(byte)).sum();
+        header[148..154].copy_from_slice(format!("{sum:06o}").as_bytes());
+        header[154] = 0;
+        out.extend(header);
+        out.extend(*data);
+        out.resize(out.len().next_multiple_of(512), 0);
+    }
+    out.resize(out.len() + 1024, 0);
+    out
+}
+
+/// The header of an encrypted `.TiVo` file, with what follows it.
+pub fn protected(is_transport_stream: bool, stream: &[u8]) -> Vec<u8> {
+    let kind = if is_transport_stream { 0x2d } else { 0x1d };
+    let mut out = b"TiVo\0\x04\0".to_vec();
+    out.extend([kind, 0, 0, 0, 0, 8, 0, 0, 1]);
+    out.resize(2048, 0);
+    out.extend(stream);
+    out
+}

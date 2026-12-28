@@ -251,6 +251,10 @@ pub enum Codec {
     /// Kate, which has text with styles and pictures. The
     /// [configuration](Track::config) has all headers, as for Theora.
     Kate,
+    /// Captions of North American television (CEA-608). A packet has one or more pairs
+    /// of bytes of one field, with their parity bits. [`Track::id`] is the number of the
+    /// field, 1 or 2. Captions that are inside of the video are not listed as tracks.
+    Cea608,
     /// The lines of television outside of the picture (VBI), as SMPTE ST 436 stores
     /// them. They can have teletext or captions.
     Vbi,
@@ -277,7 +281,7 @@ impl Codec {
             | Nellymoser | FlashAdpcm | ALaw | MuLaw | Ra144 | Ra288 | Cook | Sipr | Atrac3
             | Ralf => TrackKind::Audio,
             Pgs | TextSt | DvbSubtitle | Teletext | DvdSubtitle | SvcdSubtitle | CvdSubtitle
-            | Xsub | SubtitleFile | Text | Kate => TrackKind::Subtitle,
+            | Xsub | SubtitleFile | Text | Kate | Cea608 => TrackKind::Subtitle,
             Vbi | Ancillary | Other => TrackKind::Other,
         }
     }
