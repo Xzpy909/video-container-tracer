@@ -15,13 +15,16 @@
 //! - ASF, which is the format of Windows Media (`.wmv`, `.wma`, `.asf`)
 //! - RealMedia (`.rm`, `.rmvb`), and files with RealAudio only (`.ra`)
 //! - Ogg (`.ogv`, `.ogg`), and OGM with DivX or Xvid video (`.ogm`)
+//! - DV without a container (`.dv`), also with its sound
+//! - GXF and LXF of servers for television (`.gxf`, `.lxf`)
 //!
 //! It is written from the public specifications: ISO/IEC 11172-1 and 13818-1
 //! (ITU-T H.222.0), ETSI EN 300 468, the AVI RIFF File Reference and the OpenDML
 //! extensions, Adobe's specification of FLV, Enhanced RTMP, the Advanced Systems
-//! Format Specification, the RealMedia File Format, RFC 3533 for Ogg, and those of
+//! Format Specification, the RealMedia File Format, RFC 3533 for Ogg, IEC 61834 and
+//! SMPTE ST 314 and ST 370 for DV, SMPTE ST 360 and RDD 14 for GXF, and those of
 //! the codecs, as far as they tell where a picture or a frame of sound starts and ends.
-//! RealVideo, RealAudio and OGM have none that is public, so what is known about them is
+//! RealVideo, RealAudio, OGM and LXF have none that is public, so what is known about them is
 //! from others.
 //!
 //! All times and durations are in nanoseconds.
@@ -51,6 +54,7 @@
 mod asf;
 mod avi;
 mod bits;
+mod dv;
 mod error;
 mod flv;
 mod frames;
@@ -62,6 +66,7 @@ mod ps;
 mod raw;
 mod reader;
 mod rm;
+mod server;
 mod source;
 mod track;
 mod ts;

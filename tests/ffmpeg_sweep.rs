@@ -477,7 +477,7 @@ fn seeking_in_a_long_file() {
 /// milliseconds.
 fn seek_everywhere(name: &str, reader: &mut Opened, all: &[Packet], end: i64) {
     let tracks = [&[0, 1][..], &[1]];
-    for tracks in &tracks[..reader.tracks().len()] {
+    for tracks in &tracks[..reader.tracks().len().min(2)] {
         reader.select(tracks);
         let times = (-1000..end + 3000).step_by(1370);
         for time in times.map(|time| time * 1_000_000) {
@@ -1040,5 +1040,47 @@ fn ogg_matches_ffmpeg() {
         ("low.ogg", "-vn -c:a libvorbis -ar 8000", &[Vorbis]),
     ] {
         compare_ogg(name, options, codecs);
+    }
+}
+
+/// DV and GXF, which FFmpeg only makes with the size of TV.
+#[test]
+#[ignore = "needs FFmpeg"]
+fn dv_and_gxf_match_ffmpeg() {
+    use Codec::*;
+    const PAL: &str = "-s 720x576 -r 25 -ar 48000";
+    const NTSC: &str = "-s 720x480 -r 30000/1001 -ar 48000";
+    let dv = |size: &str, format: &str| format!("{size} -c:v dvvideo -pix_fmt {format} -ac 2");
+    let mpeg = |size: &str| format!("{size} -c:v mpeg2video -b:v 4M -bf 2 -ac 1");
+    for (name, options, codec) in [
+        ("pal.dv", dv(PAL, "yuv420p"), Dv),
+        ("ntsc.dv", dv(NTSC, "yuv411p"), Dv),
+        ("pal50.dv", dv(PAL, "yuv422p"), Dv),
+        ("ntsc50.dv", dv(NTSC, "yuv422p"), Dv),
+        ("pal.gxf", mpeg(PAL), Mpeg2Video),
+        ("ntsc.gxf", mpeg(NTSC), Mpeg2Video),
+        ("dv.gxf", format!("{} -ac 1", dv(PAL, "yuv420p")), Dv),
+    ] {
+        let (data, list, _) = make(name, 3, &options);
+        let mut reader = open(data);
+        assert_eq!(reader.tracks()[0].codec(), codec, "{name}");
+        let all = packets(&mut reader);
+        for (index, track) in reader.tracks().iter().enumerate() {
+            if track.kind() == TrackKind::Other {
+                continue;
+            }
+            let ours = all.iter().filter(|packet| packet.track == index);
+            let ours: Vec<_> = ours.collect();
+            let theirs = list.lines().map(|line| line.split(',').collect::<Vec<_>>());
+            let theirs: Vec<_> = theirs.filter(|line| line[0] == index.to_string()).collect();
+            assert_eq!(ours.len(), theirs.len(), "{name}: track {index}");
+            for (packet, line) in ours.iter().zip(theirs) {
+                let hash = format!("CRC32:{:08x}", crc32(&packet.data));
+                assert_eq!(hash, line[line.len() - 1], "{name}: {line:?}");
+                assert!(!packet.is_damaged && packet.time.is_some(), "{name}");
+            }
+            println!("{name}: {:?}, {} packets", track.codec(), ours.len());
+        }
+        seek_everywhere(name, &mut reader, &all, 3000);
     }
 }
