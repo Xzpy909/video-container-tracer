@@ -286,10 +286,8 @@ impl<R: Read + Seek> Nsv<R> {
             ..Track::default()
         })?;
         let audio = &mut self.tracks[track].audio;
-        if codec == Codec::Pcm
-            && audio.is_none()
-            && let &[bits, channels, first, second, ..] = data
-        {
+        let is_new = codec == Codec::Pcm && audio.is_none();
+        if let (true, &[bits, channels, first, second, ..]) = (is_new, data) {
             *audio = Some(AudioInfo {
                 channels: channels.into(),
                 sample_rate: u16::from_le_bytes([first, second]).into(),
@@ -417,9 +415,8 @@ impl<R: Read + Seek> Parts for Nsv<R> {
         };
         if let Some(sync) = head.sync {
             let before = state.sync.replace(sync);
-            if let Some(before) = before
-                && (before.scale, before.rate) != (sync.scale, sync.rate)
-            {
+            let is_other = |before: &Sync| (before.scale, before.rate) != (sync.scale, sync.rate);
+            if let Some(before) = before.filter(is_other) {
                 let passed = scaled(state.count as i64, before.scale.into(), before.rate.into());
                 state.base = state.base.saturating_add(passed);
                 state.count = 0;
