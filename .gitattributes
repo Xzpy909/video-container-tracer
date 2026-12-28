@@ -1,0 +1,3 @@
+*.ts binary
+*.m2ts binary
+*.sh text eol=lf

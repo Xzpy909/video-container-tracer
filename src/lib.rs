@@ -1,0 +1,50 @@
+//! Reads video containers, in safe Rust with no dependencies.
+//!
+//! [`Reader`] finds the tracks of a file and gives their pictures, sound and
+//! subtitles to a decoder. It does not decode anything itself.
+//!
+//! The formats are MPEG transport streams, as in broadcasts (`.ts`) and on
+//! Blu-ray discs and AVCHD cameras (`.m2ts`, `.mts`). It is written from the
+//! public specifications: ISO/IEC 13818-1 (ITU-T H.222.0), ETSI EN 300 468, and
+//! those of the codecs, as far as they tell where a picture or a frame of sound
+//! starts and ends.
+//!
+//! All times and durations are in nanoseconds.
+//!
+//! # Example
+//!
+//! ```no_run
+//! use std::fs::File;
+//! use video_container_tracer::{Reader, TrackKind};
+//!
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! let mut reader = Reader::open(File::open("clip.m2ts")?)?;
+//! let mut tracks = reader.tracks().iter();
+//! let video = tracks.position(|track| track.kind() == TrackKind::Video);
+//! let video = video.ok_or("no video")?;
+//!
+//! reader.select(&[video]);
+//! // Start a minute into the file.
+//! reader.seek(60_000_000_000)?;
+//! while let Some(packet) = reader.next_packet()? {
+//!     println!("{} bytes to show at {:?} ns", packet.data.len(), packet.time);
+//! }
+//! # Ok(())
+//! # }
+//! ```
+
+mod bits;
+mod error;
+mod frames;
+mod pes;
+mod reader;
+mod source;
+mod track;
+mod ts;
+
+pub use error::{Error, Result};
+pub use reader::{Format, Packet, Program, Reader};
+pub use track::{
+    AudioInfo, Codec, Descriptor, PcmFormat, SubtitlePage, SubtitlePageKind, Track, TrackKind,
+    VideoInfo,
+};
