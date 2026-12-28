@@ -10,15 +10,13 @@ mod seek;
 mod segments;
 
 use std::collections::VecDeque;
-use std::io::{Read, Seek};
 
 use crate::frames::{Frame, Framer, Mark, PictureClock, set_time, sound_codec, video_codec};
 use crate::pes::{PesHeader, nanoseconds};
-use crate::source::Source;
 use crate::ts::{descriptors, tables};
-use crate::{Codec, Descriptor, Error, Format, Packet, Program, Result, Track, TrackKind};
-pub(crate) use packs::detect;
-use packs::{EXTENDED, Kind, PRIVATE_1, Pack, Packs};
+use crate::{Codec, Descriptor, Error, Packet, Program, Result, Track, TrackKind};
+use packs::EXTENDED;
+pub(crate) use packs::{Item, Kind, PRIVATE_1, Pack, Packets, Packs, detect, packet};
 use segments::Segment;
 
 /// How much to read to find the tracks. Some come later than others.
@@ -31,8 +29,12 @@ const MAX_PROBE: u64 = 8 << 20;
 const MAX_UNKNOWN: usize = 1 << 20;
 const MAX_UNKNOWN_SOUND: usize = 64 << 10;
 
-pub(crate) struct Demuxer<R> {
-    packs: Packs<R>,
+/// The captions of both fields, in recordings of TiVo. MPEG does not use these IDs.
+pub(crate) const CAPTIONS_1: u8 = 1;
+pub(crate) const CAPTIONS_2: u8 = 2;
+
+pub(crate) struct Demuxer<P> {
+    packs: P,
     /// Where the next pack or packet is.
     position: u64,
     /// Whether everything was read.
@@ -201,10 +203,10 @@ impl Contents {
     }
 }
 
-impl<R: Read + Seek> Demuxer<R> {
-    pub fn open(source: Source<R>, format: Format) -> Result<Demuxer<R>> {
+impl<P: Packets> Demuxer<P> {
+    pub fn open(packs: P) -> Result<Demuxer<P>> {
         let mut demuxer = Demuxer {
-            packs: Packs::open(source, format)?,
+            packs,
             position: 0,
             is_at_end: false,
             clock: None,
@@ -249,6 +251,12 @@ impl<R: Read + Seek> Demuxer<R> {
 
     pub fn duration(&self) -> Option<i64> {
         self.duration
+    }
+
+    /// Says that everything is encrypted, also what does not look like it.
+    pub fn mark_encrypted(&mut self) {
+        let tracks = self.tracks.iter_mut();
+        tracks.for_each(|track| track.is_encrypted = true);
     }
 
     /// Reads the start of the file, until every track has shown what it is.
@@ -357,7 +365,7 @@ impl<R: Read + Seek> Demuxer<R> {
     /// Reads a pack or packet, and adds what is complete with it to `frames`.
     /// Returns `false` at the end.
     fn read_item(&mut self) -> Result<bool> {
-        let Some(item) = self.packs.next(&mut self.position)? else {
+        let Some(mut item) = self.packs.next(&mut self.position)? else {
             self.is_at_end = true;
             self.end_streams();
             return Ok(false);
@@ -371,8 +379,17 @@ impl<R: Read + Seek> Demuxer<R> {
         if item.is_after_gap {
             self.add_gap();
         }
+        if let Some(pack) = item.pack {
+            if self.read_pack(item.position, item.end, pack)? {
+                // Something else was read, so its contents are gone.
+                self.position = item.position;
+                let Some(again) = self.packs.next(&mut self.position)? else {
+                    return Ok(true);
+                };
+                item = again;
+            }
+        }
         match item.kind {
-            Kind::Pack(pack) => self.read_pack(item.position, item.end, pack)?,
             Kind::Map(range) => self.read_map(range),
             Kind::Packet(id, header, range) => {
                 self.read_packet(item.position, id, &header, range);
@@ -409,12 +426,13 @@ impl<R: Read + Seek> Demuxer<R> {
         }
     }
 
-    /// Looks for a new start of the clock.
-    fn read_pack(&mut self, position: u64, end: u64, pack: Pack) -> Result<()> {
-        let is_jump = |last| segments::is_jump(last, pack.clock);
+    /// Looks for a new start of the clock. Returns whether that had to read
+    /// something else.
+    fn read_pack(&mut self, position: u64, end: u64, pack: Pack) -> Result<bool> {
+        let is_jump = |last| segments::is_jump::<P>(last, pack.clock);
         if !self.clock.is_some_and(is_jump) {
             self.clock = Some(pack.clock);
-            return Ok(());
+            return Ok(false);
         }
         // Otherwise only this one is wrong.
         if self.is_confirmed(pack.clock, end)? {
@@ -422,11 +440,10 @@ impl<R: Read + Seek> Demuxer<R> {
             if self.finds_segments {
                 self.end_streams();
                 self.add_segment(position)?;
-                self.position = end;
                 self.clock = Some(pack.clock);
             }
         }
-        Ok(())
+        Ok(true)
     }
 
     /// Reads the program stream map, which few files have.
@@ -469,6 +486,14 @@ impl<R: Read + Seek> Demuxer<R> {
                 codec,
             })
         };
+        if P::IS_PLAIN {
+            return match id {
+                0xc0..=0xef => route(None, 0, None),
+                PRIVATE_1 => route(None, 0, Some(Codec::Ac3)),
+                CAPTIONS_1 | CAPTIONS_2 => route(None, 0, Some(Codec::Cea608)),
+                _ => None,
+            };
+        }
         match id {
             0xc0..=0xef => route(None, 0, in_map()),
             EXTENDED => match header.extension? {
@@ -614,12 +639,15 @@ impl<R: Read + Seek> Demuxer<R> {
             clock,
         } = &mut **known;
         let codec = *codec;
+        let needs_time = P::HAS_ROUGH_CLOCK && codec.kind() == TrackKind::Audio;
         let mut frames = Vec::new();
         let state = stream.track.map(|track| self.states[track]);
         let mut start = state.map_or(Start::Now, |state| state.start);
         while let Some(mut frame) = framer.next_frame() {
             match &mut start {
                 Start::Now => {}
+                // The rest of a PES packet comes before the next time.
+                Start::AtKey if needs_time && frame.presentation.is_none() => continue,
                 Start::AtKey if frame.is_key => {}
                 Start::At(key) if frame.is_key && frame.offset >= key.position => {
                     if frame.offset == key.position && key.skipped > 0 {

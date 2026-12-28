@@ -2,7 +2,7 @@ use std::io::{Read, Seek};
 
 use crate::source::Source;
 use crate::ts::layout::Layout;
-use crate::{Result, Track, asf, avi, dv, flv, mxf, ogg, ps, raw, rm, server, ts};
+use crate::{Result, Track, asf, avi, dv, flv, mxf, ogg, ps, pva, raw, rm, server, tivo, ts};
 
 /// The formats that this crate reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -40,6 +40,11 @@ pub enum Format {
     /// MXF, from professional cameras, broadcasters, editing programs and digital
     /// cinema.
     Mxf,
+    /// PVA of TechnoTrend's cards for digital television.
+    Pva,
+    /// Recordings of TiVo. Those that were copied to a computer (`.TiVo`) are encrypted,
+    /// so their tracks have no packets.
+    Tivo,
 }
 
 impl Format {
@@ -71,6 +76,12 @@ impl Format {
         if mxf::detect(start) {
             return Some(Format::Mxf);
         }
+        if pva::detect(start) {
+            return Some(Format::Pva);
+        }
+        if tivo::detect(start) {
+            return Some(Format::Tivo);
+        }
         let layout = Layout::detect(start);
         let format = layout.map(|layout| layout.format());
         let format = format.or_else(|| ps::detect(start));
@@ -86,12 +97,14 @@ impl Format {
 pub struct Reader<R> {
     format: Format,
     demuxer: Demuxer<R>,
+    /// Whether everything is encrypted, so that there are no packets.
+    is_protected: bool,
 }
 
 /// What reads each format.
 enum Demuxer<R> {
     Ts(Box<ts::Demuxer<R>>),
-    Ps(Box<ps::Demuxer<R>>),
+    Ps(Box<ps::Demuxer<ps::Packs<R>>>),
     Raw(Box<raw::Demuxer<R>>),
     Avi(Box<avi::Demuxer<R>>),
     Flv(Box<flv::Demuxer<R>>),
@@ -101,6 +114,8 @@ enum Demuxer<R> {
     Dv(Box<dv::Demuxer<R>>),
     Server(Box<server::Demuxer<R>>),
     Mxf(Box<mxf::Demuxer<R>>),
+    Pva(Box<ps::Demuxer<pva::Packets<R>>>),
+    Tivo(Box<ps::Demuxer<tivo::Records<R>>>),
 }
 
 /// Calls a method of the demuxer.
@@ -118,6 +133,8 @@ macro_rules! demuxer {
             Demuxer::Dv($demuxer) => $call,
             Demuxer::Server($demuxer) => $call,
             Demuxer::Mxf($demuxer) => $call,
+            Demuxer::Pva($demuxer) => $call,
+            Demuxer::Tivo($demuxer) => $call,
         }
     };
     (ref $reader:expr, $demuxer:ident => $call:expr) => {
@@ -133,6 +150,8 @@ macro_rules! demuxer {
             Demuxer::Dv($demuxer) => $call,
             Demuxer::Server($demuxer) => $call,
             Demuxer::Mxf($demuxer) => $call,
+            Demuxer::Pva($demuxer) => $call,
+            Demuxer::Tivo($demuxer) => $call,
         }
     };
 }
@@ -235,9 +254,20 @@ impl<R: Read + Seek> Reader<R> {
                 (format, Demuxer::Mxf(Box::new(mxf::Demuxer::open(source)?)))
             }
             Some(format @ (Format::MpegPs | Format::VideoCd)) => {
-                let demuxer = ps::Demuxer::open(source, format)?;
+                let demuxer = ps::Demuxer::open(ps::Packs::open(source, format)?)?;
                 (format, Demuxer::Ps(Box::new(demuxer)))
             }
+            Some(format @ Format::Pva) => {
+                let demuxer = ps::Demuxer::open(pva::Packets::new(source))?;
+                (format, Demuxer::Pva(Box::new(demuxer)))
+            }
+            Some(format @ Format::Tivo) => match tivo::protected_part(&start[..count]) {
+                Some(part) => return Reader::open_protected(source, part, format),
+                None => {
+                    let demuxer = ps::Demuxer::open(tivo::Records::open(source)?)?;
+                    (format, Demuxer::Tivo(Box::new(demuxer)))
+                }
+            },
             Some(format @ Format::MpegVideo) => {
                 (format, Demuxer::Raw(Box::new(raw::Demuxer::open(source)?)))
             }
@@ -247,7 +277,39 @@ impl<R: Read + Seek> Reader<R> {
                 (demuxer.format(), Demuxer::Ts(Box::new(demuxer)))
             }
         };
-        Ok(Reader { format, demuxer })
+        Ok(Reader {
+            format,
+            demuxer,
+            is_protected: false,
+        })
+    }
+
+    /// Opens an encrypted file that has a stream of the MPEG family in it, to tell what
+    /// the tracks are.
+    fn open_protected(
+        mut source: Source<R>,
+        part: tivo::Protected,
+        format: Format,
+    ) -> Result<Reader<R>> {
+        source.skip(part.start);
+        let demuxer = match part.is_transport_stream {
+            true => {
+                let mut demuxer = ts::Demuxer::open(source)?;
+                demuxer.mark_encrypted();
+                Demuxer::Ts(Box::new(demuxer))
+            }
+            false => {
+                let packs = ps::Packs::open(source, Format::MpegPs)?;
+                let mut demuxer = ps::Demuxer::open(packs)?;
+                demuxer.mark_encrypted();
+                Demuxer::Ps(Box::new(demuxer))
+            }
+        };
+        Ok(Reader {
+            format,
+            demuxer,
+            is_protected: true,
+        })
     }
 
     /// The format of the file.
@@ -269,6 +331,8 @@ impl<R: Read + Seek> Reader<R> {
         match &self.demuxer {
             Demuxer::Ts(demuxer) => demuxer.programs(),
             Demuxer::Ps(demuxer) => demuxer.programs(),
+            Demuxer::Pva(demuxer) => demuxer.programs(),
+            Demuxer::Tivo(demuxer) => demuxer.programs(),
             Demuxer::Raw(demuxer) => demuxer.programs(),
             Demuxer::Avi(_)
             | Demuxer::Flv(_)
@@ -302,6 +366,9 @@ impl<R: Read + Seek> Reader<R> {
     /// Damaged parts are skipped, and packets that lack something because of it
     /// are [marked](Packet::is_damaged). So the only error is [`Error::Io`](crate::Error::Io).
     pub fn next_packet(&mut self) -> Result<Option<Packet>> {
+        if self.is_protected {
+            return Ok(None);
+        }
         demuxer!(self, demuxer => demuxer.next_packet())
     }
 
@@ -315,6 +382,9 @@ impl<R: Read + Seek> Reader<R> {
     ///
     /// Reset the decoders after this. If it fails, seek again before reading on.
     pub fn seek(&mut self, time: i64) -> Result<()> {
+        if self.is_protected {
+            return Ok(());
+        }
         demuxer!(self, demuxer => demuxer.seek(time))
     }
 }
