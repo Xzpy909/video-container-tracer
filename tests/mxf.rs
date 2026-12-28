@@ -4,7 +4,7 @@ mod common;
 
 use std::fs;
 
-use common::{File, Mxf, MxfEnd, crc32, mxf_picture, open, packets};
+use common::{File, Mxf, MxfEnd, crc32, mpeg2, open, packets};
 use video_container_tracer::{Codec, Format, Packet, TrackKind};
 
 const MS: i64 = 1_000_000;
@@ -12,6 +12,10 @@ const MS: i64 = 1_000_000;
 const LONG_GOP: [u8; 8] = [4, 1, 2, 2, 1, 1, 0x11, 0];
 /// Decoding can start here.
 const KEY: u8 = 0x80;
+
+fn picture(kind: char, order: u16) -> Vec<u8> {
+    mpeg2(kind, order, 8)
+}
 
 fn of_track(packets: &[Packet], track: usize) -> Vec<&Packet> {
     let packets = packets.iter().filter(|packet| packet.track == track);
@@ -64,10 +68,15 @@ fn example() -> Mxf {
     mxf.video(Mxf::PICTURE, Mxf::MPEG2, LONG_GOP);
     mxf.sound(Mxf::SOUND, Mxf::WAVE, 1, 16);
     for group in 0..2 {
-        let pictures = [(1, 0, 0, KEY), (2, 3, 1, 0), (3, 1, 1, 0), (3, 2, -2, 0)];
+        let pictures = [
+            ('I', 0, 0, KEY),
+            ('P', 3, 1, 0),
+            ('B', 1, 1, 0),
+            ('B', 2, -2, 0),
+        ];
         for (number, (kind, order, shift, flags)) in (0..).zip(pictures) {
             mxf.unit(shift, flags);
-            mxf.add(Mxf::PICTURE, &mxf_picture(kind, order));
+            mxf.add(Mxf::PICTURE, &picture(kind, order));
             mxf.add(Mxf::SOUND, &[group * 4 + number; 3840]);
         }
     }
@@ -104,7 +113,7 @@ fn tracks_and_times() {
         .collect();
     assert_eq!(keys, [true, false, false, false, true, false, false, false]);
     assert_eq!(of_track(&all, 0)[1].decode_time, Some(0));
-    assert_eq!(of_track(&all, 0)[5].data, mxf_picture(2, 3));
+    assert_eq!(of_track(&all, 0)[5].data, picture('P', 3));
     assert_eq!(of_track(&all, 1)[5].data, [5; 3840]);
     assert_eq!(of_track(&all, 1)[5].duration, Some(40 * MS));
 }
@@ -193,9 +202,9 @@ fn clip_wrapped() -> Mxf {
     let mut mxf = Mxf::default();
     mxf.video(Mxf::CLIP_PICTURE, Mxf::MPEG2_CLIP, LONG_GOP);
     let mut data = Vec::new();
-    for (kind, order) in [(1, 0), (2, 3), (3, 1), (3, 2)].repeat(2) {
+    for (kind, order) in [('I', 0), ('P', 3), ('B', 1), ('B', 2)].repeat(2) {
         mxf.index.push((0, 0, data.len() as u64));
-        data.extend(mxf_picture(kind, order));
+        data.extend(picture(kind, order));
     }
     mxf.add(Mxf::CLIP_PICTURE, &data);
     mxf.shown = (0, 8);
@@ -207,7 +216,7 @@ fn everything_together() {
     let check = |mut reader: File| {
         let all = packets(&mut reader);
         assert_eq!(times(&all, 0), TIMES);
-        assert_eq!(all[4].data, mxf_picture(1, 0));
+        assert_eq!(all[4].data, picture('I', 0));
         reader.seek(170 * MS).unwrap();
         assert_eq!(reader.next_packet().unwrap().unwrap(), all[4]);
     };
@@ -252,7 +261,7 @@ fn sound_of_d10() {
     mxf.sound(number, [0x0d, 1, 3, 1, 2, 1, 1, 1], 2, 16);
     for unit in 0..3 {
         mxf.unit(0, KEY);
-        mxf.add([5, 1, 1, 1], &mxf_picture(1, 0));
+        mxf.add([5, 1, 1, 1], &picture('I', 0));
         let mut data = vec![0, 0x80, 7, 3];
         for sample in 0..1920u32 {
             for channel in 0..8 {

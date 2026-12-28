@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use std::{env, fs, panic, thread};
 
 use common::{
-    Asf, Avi, AviIndex, Flv, Mxf, MxfEnd, Ogg, ProgramStream, Rm, Stream, mp2, mxf_picture, pes,
-    pes_with_extension,
+    Asf, Avi, AviIndex, Dv, Flv, Gxf, Lxf, Mxf, MxfEnd, Ogg, ProgramStream, Rm, Stream, mp2, mpeg2,
+    pes, pes_with_extension,
 };
 use video_container_tracer::{Codec, Error, Reader};
 
@@ -531,7 +531,7 @@ fn made_up_mxf(random: &mut Random) -> Vec<u8> {
             let mut data = Vec::new();
             for _ in 0..random.below(4) {
                 match random.below(2) {
-                    0 => data.extend(mxf_picture(1 + random.below(3) as u8, 0)),
+                    0 => data.extend(picture(random)),
                     _ => data.extend(STARTS[random.below(STARTS.len())]),
                 }
                 data.extend((0..random.below(80)).map(|_| random.below(256) as u8));
@@ -558,6 +558,111 @@ fn made_up_mxf(random: &mut Random) -> Vec<u8> {
     }
     mxf.shown = (random.below(4) as u64, random.below(30) as u64);
     mxf.write([MxfEnd::Complete, MxfEnd::NoList, MxfEnd::Cut][random.below(3)])
+}
+
+/// A few frames of DV, on their own or in AVI. These files are large.
+fn made_up_dv(random: &mut Random) -> Vec<u8> {
+    let dv = some_dv(random);
+    let mut avi = Avi::default();
+    avi.stream([b"iavs", b"vids"][random.below(2)], [1, 25], 0, &[0; 32]);
+    let mut data = Vec::new();
+    for number in 0..=random.below(3) as u8 {
+        let is_silent = random.below(2) == 0;
+        let level = |_, _, sample: usize| if is_silent { 0 } else { sample as i16 };
+        let mut frame = dv.frame(number, level);
+        if random.below(4) == 0 {
+            // Another header, with other sound.
+            frame[..480].fill(random.below(256) as u8);
+        }
+        avi.add(b"00dc", &frame, true);
+        data.extend(frame);
+    }
+    match random.below(2) {
+        0 => data,
+        _ => avi.write([AviIndex::None, AviIndex::Old, AviIndex::OpenDml][random.below(3)]),
+    }
+}
+
+fn some_dv(random: &mut Random) -> Dv {
+    let is_50 = random.below(2) == 0;
+    let rate = random.below(3);
+    let samples = [[1602, 1471, 1067], [1920, 1764, 1280]][usize::from(is_50)][rate];
+    Dv {
+        is_50,
+        channels: [1, 1, 1, 2, 4][random.below(5)],
+        is_wide: false,
+        rate: rate as u8,
+        has_12_bits: rate == 2,
+        samples,
+    }
+}
+
+/// A picture of any kind, or something else.
+fn picture(random: &mut Random) -> Vec<u8> {
+    let kind = ['I', 'P', 'B', 'B'][random.below(4)];
+    let mut data = mpeg2(kind, random.below(1024) as u16, random.below(200));
+    if random.below(8) == 0 {
+        data.fill(random.below(256) as u8);
+    }
+    data
+}
+
+fn made_up_gxf(random: &mut Random) -> Vec<u8> {
+    const KINDS: [u8; 14] = [4, 7, 8, 9, 10, 11, 12, 14, 15, 17, 20, 22, 23, 99];
+    let mut gxf = Gxf::default();
+    let count = 1 + random.below(3);
+    let kinds: Vec<_> = (0..count)
+        .map(|_| KINDS[random.below(KINDS.len())])
+        .collect();
+    let rate = [
+        (0x50, random.below(10) as u32),
+        (0x52, random.below(3) as u32),
+    ];
+    let list = (0..)
+        .zip(&kinds)
+        .map(|(number, &kind)| (kind, number, &rate[..]));
+    let list: Vec<_> = list.collect();
+    gxf.map(&list[random.below(2)..]);
+    let mut time = 0;
+    for _ in 0..random.below(40) {
+        let number = random.below(count);
+        time = [time + 1, time + 2, time + 2, 0, u32::MAX - 2000][random.below(5)];
+        match kinds[number] {
+            12 | 20 | 22 | 23 => gxf.mpeg(number as u8, time, &picture(random)),
+            kind => {
+                let size = random.below(3000);
+                let last = size / 2;
+                let details = random.below(last) << 16 | last;
+                gxf.media(kind, number as u8, time, details as u32, &vec![1; size]);
+            }
+        }
+        time = time.min(u32::MAX - 2000);
+        if random.below(20) == 0 {
+            gxf.map(&list);
+        }
+    }
+    gxf.data
+}
+
+fn made_up_lxf(random: &mut Random) -> Vec<u8> {
+    let mut lxf = Lxf::new(random.below(2) as u32);
+    let codec = random.below(11) as u32;
+    let bits = [16, 20, 24, 32, 7][random.below(5)];
+    let units = [0, 1, 2, 28_800, u64::MAX][random.below(5)];
+    let mut time = 0u64;
+    for _ in 0..random.below(40) {
+        let next = time.wrapping_add(units);
+        time = [next, next, next, 0, u64::MAX / 2][random.below(5)];
+        if random.below(2) == 0 {
+            let kind = random.below(4) as u32;
+            lxf.video(codec, time, units, kind, &picture(random));
+        } else {
+            let channel = vec![random.below(256) as u8; random.below(400)];
+            let channels = vec![&channel[..]; 1 + random.below(16)];
+            lxf.sound(bits, time, units, &channels);
+        }
+    }
+    lxf.data
 }
 
 fn damage(random: &mut Random, data: &mut Vec<u8>) {
@@ -603,6 +708,16 @@ fn sign_pages(data: &mut [u8]) {
     }
 }
 
+/// Makes the checksums of all headers of LXF right.
+fn sign_headers(data: &mut [u8]) {
+    for at in 0..data.len().saturating_sub(72) {
+        if data[at..].starts_with(b"LEITCH\0\0") {
+            let size = if data[at + 8] == 0 { 60 } else { 72 };
+            Lxf::sign(&mut data[at..at + size]);
+        }
+    }
+}
+
 fn read_some(random: &mut Random, data: Vec<u8>) {
     let size = data.len();
     let mut reader = match Reader::open(Cursor::new(data)) {
@@ -632,7 +747,7 @@ fn read_some(random: &mut Random, data: Vec<u8>) {
 
 fn round(seed: u64, clips: &[Vec<u8>]) -> Duration {
     let mut random = Random::new(seed);
-    let mut data = match random.below(9 * clips.len()) {
+    let mut data = match random.below(11 * clips.len()) {
         index if index < clips.len() => clips[index].clone(),
         index if index < 2 * clips.len() => made_up_program(&mut random),
         index if index < 3 * clips.len() => made_up_avi(&mut random),
@@ -640,8 +755,12 @@ fn round(seed: u64, clips: &[Vec<u8>]) -> Duration {
         index if index < 5 * clips.len() => made_up_asf(&mut random),
         index if index < 6 * clips.len() => made_up_rm(&mut random),
         index if index < 7 * clips.len() => made_up_ogg(&mut random),
-        index if index < 8 * clips.len() => made_up_mxf(&mut random),
-        _ => made_up(&mut random),
+        index if index < 8 * clips.len() => made_up(&mut random),
+        index if index < 9 * clips.len() => made_up_gxf(&mut random),
+        index if index < 10 * clips.len() => made_up_mxf(&mut random),
+        // Larger than the others.
+        index if index % 8 == 0 => made_up_dv(&mut random),
+        _ => made_up_lxf(&mut random),
     };
     for _ in 0..random.below(8) {
         damage(&mut random, &mut data);
@@ -649,6 +768,9 @@ fn round(seed: u64, clips: &[Vec<u8>]) -> Duration {
     // Pages with a wrong checksum are mostly left out.
     if data.starts_with(b"OggS") && random.below(4) > 0 {
         sign_pages(&mut data);
+    }
+    if data.starts_with(b"LEITCH") && random.below(4) > 0 {
+        sign_headers(&mut data);
     }
     let start = Instant::now();
     let result = panic::catch_unwind(move || read_some(&mut random, data));

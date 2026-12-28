@@ -113,7 +113,7 @@ impl Clip {
         let starts = match codec {
             Codec::ProRes => self.chain(source, |data, _| {
                 let is_frame = data.get(4..8) == Some(b"icpf");
-                Some(u32_at(data, 0)?.into()).filter(|_| is_frame)
+                is_frame.then_some(u32_at(data, 0)?.into())
             })?,
             Codec::Jpeg2000 => self.codestreams(source)?,
             Codec::DnxHd | Codec::Dv | Codec::CanopusHq => {

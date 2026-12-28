@@ -1140,19 +1140,272 @@ impl Mxf {
     }
 }
 
-/// A picture of MPEG-2 with 720 x 576 pixels. `kind` is 1 for I, 2 for P and 3 for B.
-/// `order` is when it is shown after the last I picture.
-pub fn mxf_picture(kind: u8, order: u16) -> Vec<u8> {
-    let mut data = Vec::new();
-    if kind == 1 {
-        data.extend([0, 0, 1, 0xb3, 0x2d, 2, 0x40, 0x33, 0xff, 0xff, 0xe0, 0x18]);
-        data.extend([0, 0, 1, 0xb5, 0x14, 0x82, 0, 1, 0, 0]);
+/// What frames of DV that are made here are like.
+#[derive(Debug, Clone, Copy)]
+pub struct Dv {
+    /// 25 frames per second instead of 29.97.
+    pub is_50: bool,
+    /// How many times 25 Mbit/s.
+    pub channels: usize,
+    pub is_wide: bool,
+    /// 0 for 48000 Hz, 1 for 44100 Hz, 2 for 32000 Hz.
+    pub rate: u8,
+    /// Two tracks with 12 bits instead of one with 16.
+    pub has_12_bits: bool,
+    /// How many samples there are.
+    pub samples: usize,
+}
+
+impl Default for Dv {
+    fn default() -> Dv {
+        Dv {
+            is_50: false,
+            channels: 1,
+            is_wide: false,
+            rate: 0,
+            has_12_bits: false,
+            samples: 1602,
+        }
     }
-    let start = order << 6 | u16::from(kind) << 3 | 7;
-    data.extend([0, 0, 1, 0]);
-    data.extend(start.to_be_bytes());
-    data.extend([0xff, 0xf8]);
-    data.extend([0, 0, 1, 0xb5, 0x8f, 0xff, 0xf3, 0x41, 0x80]);
-    data.extend([0, 0, 1, 1, 0x12, kind, order as u8 + 1, 0x55]);
-    data
+}
+
+impl Dv {
+    const SEQUENCE: usize = 12000;
+
+    fn sequences(&self) -> usize {
+        if self.is_50 { 12 } else { 10 }
+    }
+
+    pub fn size(&self) -> usize {
+        self.sequences() * self.channels * Dv::SEQUENCE
+    }
+
+    /// A frame whose pictures only have a number. The sound is that of a function,
+    /// which gets the number of the track, the side and the sample.
+    pub fn frame(&self, content: u8, sound: impl Fn(usize, usize, usize) -> i16) -> Vec<u8> {
+        let mut out = vec![content; self.size()];
+        let sequences = self.sequences();
+        for (index, block) in out.chunks_mut(80).enumerate() {
+            let place = index % 150;
+            let (kind, number) = match place {
+                0 => (0, 0),
+                1..3 => (1, place - 1),
+                3..6 => (2, place - 3),
+                _ if place % 16 == 6 => (3, place / 16),
+                _ => (4, (place - 6) / 16 * 15 + (place - 6) % 16 - 1),
+            };
+            let sequence = index / 150;
+            let channel = sequence / sequences;
+            block[0] = (kind << 5) | 0x1f;
+            block[1] = ((sequence % sequences) as u8) << 4 | (channel as u8 & 1) << 3 | 7;
+            block[2] = number as u8;
+            if matches!(kind, 0..=3) {
+                block[3..].fill(0xff);
+            }
+        }
+        let hertz = if self.is_50 { 0x20 } else { 0 };
+        let kind = [0, 0, 4, 0, 0x14][self.channels];
+        for (number, sequence) in out.chunks_mut(Dv::SEQUENCE).enumerate() {
+            sequence[3] = if self.is_50 { 0xbf } else { 0x3f };
+            sequence[4] = 0x68;
+            let at = if number % 2 == 0 { 448 } else { 243 };
+            sequence[at..at + 5].copy_from_slice(&[0x60, 0xff, 0xff, hertz | kind, 0xff]);
+            let wide = if self.is_wide { 0xca } else { 0xc8 };
+            sequence[at + 5..at + 10].copy_from_slice(&[0x61, 0x33, wide, 0xfc, 0xff]);
+        }
+        self.sound(&mut out, sound);
+        out
+    }
+
+    fn sound(&self, out: &mut [u8], sound: impl Fn(usize, usize, usize) -> i16) {
+        let half = self.sequences() / 2;
+        let least = match self.is_50 {
+            true => [1896, 1742, 1264],
+            false => [1580, 1452, 1053],
+        };
+        let more = 0xc0 | (self.samples - least[usize::from(self.rate)]) as u8;
+        let format = 0xc0 | self.rate << 3 | u8::from(self.has_12_bits);
+        let kind = [0, 0, 2, 0, 3][self.channels];
+        for (number, sequence) in out.chunks_mut(Dv::SEQUENCE).enumerate() {
+            let at = [3, 0][number % self.sequences() % 2] * 1280 + 483;
+            let hertz = if self.is_50 { 0x20 } else { 0 };
+            sequence[at..at + 5].copy_from_slice(&[0x50, more, 0, 0xc0 | hertz | kind, format]);
+        }
+        let parts = out.chunks_mut(half * Dv::SEQUENCE);
+        for (number, part) in parts.enumerate() {
+            for sample in 0..self.samples {
+                let third = sample % 3;
+                let sequence = (sample / 3 + 2 * third) % half;
+                let block = 3 * third + sample % (half * 9) / (half * 3);
+                let place = sequence * Dv::SEQUENCE + 480 + block * 1280 + 8;
+                let index = sample / (half * 9);
+                if self.has_12_bits {
+                    let [left, right] = [0, 1].map(|side| sound(number, side, sample) as u16);
+                    let low = (left as u8) << 4 | right as u8 & 15;
+                    let bytes = [(left >> 4) as u8, (right >> 4) as u8, low];
+                    part[place + 3 * index..][..3].copy_from_slice(&bytes);
+                } else {
+                    let value = sound(number / 2, number % 2, sample);
+                    part[place + 2 * index..][..2].copy_from_slice(&value.to_be_bytes());
+                }
+            }
+        }
+    }
+}
+
+/// A GXF file that is being written.
+#[derive(Default)]
+pub struct Gxf {
+    pub data: Vec<u8>,
+}
+
+/// The tags of a track in a map, with a number each.
+pub type GxfTags<'a> = &'a [(u8, u32)];
+
+impl Gxf {
+    pub fn packet(&mut self, kind: u8, contents: &[u8]) {
+        self.data.extend([0, 0, 0, 0, 1, kind]);
+        self.data.extend((contents.len() as u32 + 16).to_be_bytes());
+        self.data.extend([0, 0, 0, 0, 0xe1, 0xe2]);
+        self.data.extend(contents);
+    }
+
+    /// Lists tracks with the kind, the number and tags.
+    pub fn map(&mut self, tracks: &[(u8, u8, GxfTags)]) {
+        let material = b"\x40\x0aWhiplash\0\0\x41\x04\0\0\0\0";
+        let mut list = Vec::new();
+        for (kind, number, tags) in tracks {
+            let mut data = b"\x4c\x06clip.V".to_vec();
+            for (tag, value) in *tags {
+                data.extend([*tag, 4]);
+                data.extend(value.to_be_bytes());
+            }
+            list.extend([kind | 0x80, number | 0xc0]);
+            list.extend((data.len() as u16).to_be_bytes());
+            list.extend(data);
+        }
+        let mut contents = vec![0xe0, 0xff];
+        for part in [&material[..], &list] {
+            contents.extend((part.len() as u16).to_be_bytes());
+            contents.extend(part);
+        }
+        self.packet(0xbc, &contents);
+    }
+
+    /// Adds a picture or something else of a track with its time in fields.
+    pub fn media(&mut self, kind: u8, number: u8, time: u32, details: u32, data: &[u8]) {
+        let mut contents = vec![kind, number];
+        // The first time is not the one that counts.
+        contents.extend((time + 1000).to_be_bytes());
+        contents.extend(details.to_be_bytes());
+        contents.extend(time.to_be_bytes());
+        contents.extend([1, 0]);
+        contents.extend(data);
+        self.packet(0xbf, &contents);
+    }
+
+    /// Adds MPEG-2 video, filled up to a multiple of 4.
+    pub fn mpeg(&mut self, number: u8, time: u32, picture: &[u8]) {
+        let kind = picture_kind(picture);
+        let mut data = picture.to_vec();
+        data.resize(data.len().next_multiple_of(4), 0);
+        self.media(12, number, time, kind << 24 | picture.len() as u32, &data);
+    }
+
+    /// Adds 32768 samples with 16 bits, of which only some are part of the recording.
+    pub fn sound(&mut self, number: u8, time: u32, range: [u32; 2], content: u8) {
+        let details = range[0] << 16 | range[1];
+        self.media(10, number, time, details, &vec![content; 65536]);
+    }
+}
+
+/// 1 for a picture of its own, 2 with references, and 3 for a B-frame. 0 if it is
+/// something else.
+fn picture_kind(picture: &[u8]) -> u32 {
+    let start = picture.windows(4).position(|code| code == [0, 0, 1, 0]);
+    start.map_or(0, |start| u32::from(picture[start + 5] >> 3 & 7))
+}
+
+/// A picture of MPEG-2 with 720x576 pixels and 25 frames per second. The kind is I, P or
+/// B, and only I has headers.
+pub fn mpeg2(kind: char, number: u16, size: usize) -> Vec<u8> {
+    let mut out = Vec::new();
+    if kind == 'I' {
+        out.extend([
+            0, 0, 1, 0xb3, 0x2d, 0x02, 0x40, 0x23, 0xff, 0xff, 0xe0, 0x18,
+        ]);
+        out.extend([0, 0, 1, 0xb5, 0x14, 0x82, 0, 1, 0, 0]);
+    }
+    let code = [('I', 1), ('P', 2), ('B', 3)]
+        .into_iter()
+        .find(|one| one.0 == kind);
+    out.extend([0, 0, 1, 0, (number >> 2) as u8]);
+    out.extend([(number << 6) as u8 | code.unwrap().1 << 3, 0xff, 0xf8]);
+    out.extend([0, 0, 1, 0xb5, 0x8f, 0xff, 0xf3, 0x41, 0x80]);
+    out.extend([0, 0, 1, 1]);
+    out.resize(out.len() + size, 0x55);
+    out
+}
+
+/// An LXF file that is being written.
+pub struct Lxf {
+    pub data: Vec<u8>,
+    /// The version of the headers.
+    version: u32,
+}
+
+impl Lxf {
+    pub fn new(version: u32) -> Lxf {
+        let mut lxf = Lxf {
+            data: Vec::new(),
+            version,
+        };
+        lxf.packet(2, 0, 0, &[1, 120, 4], &[0; 124]);
+        lxf
+    }
+
+    /// Adds a packet with its time, how long it lasts, and more numbers for the header.
+    pub fn packet(&mut self, kind: u32, time: u64, units: u64, more: &[u32], data: &[u8]) {
+        let size = if self.version == 0 { 60 } else { 72 };
+        let mut numbers = vec![self.version, size, kind, 0];
+        if self.version == 0 {
+            numbers.extend([time as u32, units as u32]);
+        } else {
+            for number in [time, units] {
+                numbers.extend([number as u32, (number >> 32) as u32]);
+            }
+        }
+        numbers.extend(more);
+        let mut header = b"LEITCH\0\0".to_vec();
+        header.extend(numbers.iter().flat_map(|number| number.to_le_bytes()));
+        header.resize(size as usize, 0);
+        Lxf::sign(&mut header);
+        self.data.extend(header);
+        self.data.extend(data);
+    }
+
+    /// Sets the last number of a header so that all together are 0.
+    pub fn sign(header: &mut [u8]) {
+        let last = header.len() - 4;
+        let numbers = header[..last].chunks(4);
+        let numbers = numbers.map(|part| u32::from_le_bytes(part.try_into().unwrap()));
+        let sum = numbers.fold(0, u32::wrapping_add);
+        header[last..].copy_from_slice(&sum.wrapping_neg().to_le_bytes());
+    }
+
+    /// Adds a picture. There are 5 bytes with something else before it.
+    pub fn video(&mut self, codec: u32, time: u64, units: u64, kind: u32, picture: &[u8]) {
+        let more = [kind << 22 | codec, picture.len() as u32, 0, 2, 0, 3];
+        self.packet(0, time, units, &more, &[&[9; 5], picture].concat());
+    }
+
+    /// Adds sound, with one channel after the other.
+    pub fn sound(&mut self, bits: u32, time: u64, units: u64, channels: &[&[u8]]) {
+        let mask = (1 << channels.len()) - 1;
+        let mut more = vec![bits << 6 | bits, mask, channels[0].len() as u32];
+        if self.version == 0 {
+            more.splice(0..0, [0, 0]);
+        }
+        self.packet(1, time, units, &more, &channels.concat());
+    }
 }

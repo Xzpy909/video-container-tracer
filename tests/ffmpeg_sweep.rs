@@ -477,7 +477,7 @@ fn seeking_in_a_long_file() {
 /// milliseconds.
 fn seek_everywhere(name: &str, reader: &mut Opened, all: &[Packet], end: i64) {
     let tracks = [&[0, 1][..], &[1]];
-    for tracks in &tracks[..reader.tracks().len()] {
+    for tracks in &tracks[..reader.tracks().len().min(2)] {
         reader.select(tracks);
         let times = (-1000..end + 3000).step_by(1370);
         for time in times.map(|time| time * 1_000_000) {
@@ -1040,5 +1040,147 @@ fn ogg_matches_ffmpeg() {
         ("low.ogg", "-vn -c:a libvorbis -ar 8000", &[Vorbis]),
     ] {
         compare_ogg(name, options, codecs);
+    }
+}
+
+/// DV and GXF, which FFmpeg only makes with the size of TV.
+#[test]
+#[ignore = "needs FFmpeg"]
+fn dv_and_gxf_match_ffmpeg() {
+    use Codec::*;
+    const PAL: &str = "-s 720x576 -r 25 -ar 48000";
+    const NTSC: &str = "-s 720x480 -r 30000/1001 -ar 48000";
+    let dv = |size: &str, format: &str| format!("{size} -c:v dvvideo -pix_fmt {format} -ac 2");
+    let mpeg = |size: &str| format!("{size} -c:v mpeg2video -b:v 4M -bf 2 -ac 1");
+    for (name, options, codec) in [
+        ("pal.dv", dv(PAL, "yuv420p"), Dv),
+        ("ntsc.dv", dv(NTSC, "yuv411p"), Dv),
+        ("pal50.dv", dv(PAL, "yuv422p"), Dv),
+        ("ntsc50.dv", dv(NTSC, "yuv422p"), Dv),
+        ("pal.gxf", mpeg(PAL), Mpeg2Video),
+        ("ntsc.gxf", mpeg(NTSC), Mpeg2Video),
+        ("dv.gxf", format!("{} -ac 1", dv(PAL, "yuv420p")), Dv),
+    ] {
+        let (data, list, _) = make(name, 3, &options);
+        let mut reader = open(data);
+        assert_eq!(reader.tracks()[0].codec(), codec, "{name}");
+        let all = packets(&mut reader);
+        for (index, track) in reader.tracks().iter().enumerate() {
+            if track.kind() == TrackKind::Other {
+                continue;
+            }
+            let ours = all.iter().filter(|packet| packet.track == index);
+            let ours: Vec<_> = ours.collect();
+            let theirs = list.lines().map(|line| line.split(',').collect::<Vec<_>>());
+            let theirs: Vec<_> = theirs.filter(|line| line[0] == index.to_string()).collect();
+            assert_eq!(ours.len(), theirs.len(), "{name}: track {index}");
+            for (packet, line) in ours.iter().zip(theirs) {
+                let hash = format!("CRC32:{:08x}", crc32(&packet.data));
+                assert_eq!(hash, line[line.len() - 1], "{name}: {line:?}");
+                assert!(!packet.is_damaged && packet.time.is_some(), "{name}");
+            }
+            println!("{name}: {:?}, {} packets", track.codec(), ours.len());
+        }
+        seek_everywhere(name, &mut reader, &all, 3000);
+    }
+}
+
+#[test]
+#[ignore = "needs FFmpeg"]
+fn mxf_matches_ffmpeg() {
+    use Codec::*;
+    const PAL: &str = "-s 720x576 -r 25 -ar 48000";
+    const HD: &str = "-s 1920x1080 -r 25 -ar 48000";
+    let imx = "-c:v mpeg2video -g 1 -b:v 50M -minrate 50M -maxrate 50M -bufsize 2M \
+               -pix_fmt yuv422p -intra_vlc 1 -non_linear_quant 1 -flags +ildct+low_delay \
+               -rc_init_occupancy 2M -ps 1 -qmin 1 -qmax 3 -dc 10 -ac 2";
+    let atom = "-map 0:v -c:v dnxhd -b:v 120M -pix_fmt yuv422p -f mxf_opatom";
+    for (name, options, codecs) in [
+        (
+            "mpeg2.mxf",
+            format!("{HD} -c:v mpeg2video -b:v 20M -bf 2 -g 12 -c:a pcm_s24le -ac 2"),
+            &[Mpeg2Video, Pcm][..],
+        ),
+        (
+            "h264.mxf",
+            "-c:v libx264 -preset fast -bf 3 -c:a pcm_s16le -ac 1".into(),
+            &[H264, Pcm],
+        ),
+        (
+            "intra.mxf",
+            format!("{HD} -c:v libx264 -pix_fmt yuv422p10 -avcintra-class 100"),
+            &[H264, Pcm],
+        ),
+        (
+            "prores.mxf",
+            "-c:v prores_ks -profile:v 2".into(),
+            &[ProRes, Pcm],
+        ),
+        (
+            "dnxhd.mxf",
+            "-c:v dnxhd -profile:v dnxhr_sq -pix_fmt yuv422p".into(),
+            &[DnxHd, Pcm],
+        ),
+        ("jpeg2000.mxf", "-c:v jpeg2000".into(), &[Jpeg2000, Pcm]),
+        (
+            "dv.mxf",
+            format!("{PAL} -c:v dvvideo -pix_fmt yuv420p"),
+            &[Dv, Pcm],
+        ),
+        ("ffv1.mxf", "-c:v ffv1 -level 3".into(), &[Ffv1, Pcm]),
+        (
+            "imx.mxf",
+            format!("{PAL} {imx} -f mxf_d10"),
+            &[Mpeg2Video, Pcm],
+        ),
+        ("atom.mxf", format!("{HD} {atom}"), &[DnxHd]),
+        (
+            "sound.mxf",
+            "-vn -c:a pcm_s16le -ac 1 -ar 48000 -f mxf_opatom".into(),
+            &[Pcm],
+        ),
+    ] {
+        let (data, list, _) = make(name, 3, &options);
+        let mut reader = open(data);
+        assert_eq!(reader.format(), Format::Mxf, "{name}");
+        let found: Vec<_> = reader.tracks().iter().map(|track| track.codec()).collect();
+        assert_eq!(found, codecs, "{name}");
+        let duration = reader.duration().unwrap();
+        assert!(
+            (duration - 3_000_000_000).abs() < 50_000_000,
+            "{name}: {duration}"
+        );
+        let all = packets(&mut reader);
+        for (index, track) in reader.tracks().iter().enumerate() {
+            let ours: Vec<_> = all.iter().filter(|packet| packet.track == index).collect();
+            println!("{name}: {:?}, {} packets", track.codec(), ours.len());
+            let theirs = list.lines().map(|line| line.split(',').collect::<Vec<_>>());
+            let theirs: Vec<_> = theirs.filter(|line| line[0] == index.to_string()).collect();
+            // Sound without pictures can be divided anywhere.
+            if codecs == [Pcm] {
+                let count = |fields: &Vec<&str>| fields[3].parse::<usize>().unwrap();
+                let size: usize = ours.iter().map(|packet| packet.data.len()).sum();
+                assert_eq!(size, theirs.iter().map(count).sum::<usize>(), "{name}");
+                continue;
+            }
+            assert_eq!(ours.len(), theirs.len(), "{name}: track {index}");
+            let rate = track.audio().map_or(25, |audio| audio.sample_rate);
+            for (packet, fields) in ours.iter().zip(theirs) {
+                if let Ok(expected) = fields[1].parse::<i64>() {
+                    // FFmpeg does not write when H.264 with B-frames is shown.
+                    let time = packet.time.or(packet.decode_time).unwrap();
+                    let time = time * i64::from(rate) / 1_000_000_000;
+                    assert!((time - expected).abs() <= 1, "{name}: {fields:?}");
+                }
+                // FFmpeg says that FFV1 has no keys at all.
+                if track.codec() != Ffv1 {
+                    assert_eq!(packet.is_key, fields[4].starts_with('K'), "{name}");
+                }
+                assert!(!packet.is_damaged, "{name}");
+                let hash = format!("CRC32:{:08x}", crc32(&packet.data));
+                assert_eq!(hash, fields[5], "{name}: {fields:?}");
+            }
+        }
+        seek_everywhere(name, &mut reader, &all, 3000);
     }
 }

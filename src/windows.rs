@@ -75,7 +75,8 @@ pub(crate) fn video_codec(fourcc: [u8; 4]) -> Codec {
         b"VP90" => Codec::Vp9,
         b"H263" | b"X263" | b"U263" | b"S263" => Codec::H263,
         b"MJPG" | b"DMB1" => Codec::Mjpeg,
-        b"DVSD" | b"DVHD" | b"DVSL" | b"DV25" | b"DV50" | b"CDVC" => Codec::Dv,
+        b"DVSD" | b"DVHD" | b"DVSL" | b"DVH1" | b"DV25" | b"DV50" | b"CDVC" | b"CDVH" | b"CDV5"
+        | b"DVC " | b"DVCS" | b"DVCP" | b"DVIS" | b"PDVC" | b"SLDV" | b"SL25" => Codec::Dv,
         b"MPG1" | b"MPEG" | b"PIM1" | &[1, 0, 0, 0x10] => Codec::Mpeg1Video,
         b"MPG2" | b"MP2V" | b"M2V1" | b"EM2V" | &[2, 0, 0, 0x10] => Codec::Mpeg2Video,
         &[0, 0, 0, 0] | b"DIB " | b"YUY2" | b"UYVY" | b"YV12" | b"I420" | b"IYUV" => {

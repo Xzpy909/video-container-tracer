@@ -47,6 +47,9 @@ pub enum Codec {
     /// H.264. Packets are NAL units with start codes (Annex B), and the
     /// parameter sets are among them, or for FLV and some AVI and ASF files in the
     /// [configuration](Track::config). The same goes for HEVC and VVC.
+    ///
+    /// AVC-Intra in MXF often has no parameter sets, or only in the first picture. They
+    /// are in the configuration then too.
     H264,
     /// The pictures for the second eye of 3D video, as Blu-ray discs have them
     /// in a track of their own.
@@ -125,7 +128,8 @@ pub enum Codec {
     /// Dirac, also known as VC-2. The [configuration](Track::config) is the first
     /// sequence header.
     Dirac,
-    /// DV. The packets can contain sound too.
+    /// DV. The packets can contain sound too. In files without a container and in
+    /// some AVI files, this is also in tracks of its own.
     Dv,
     /// JPEG 2000. A packet is a picture, or in some MXF files one of its two fields.
     Jpeg2000,
@@ -237,7 +241,7 @@ pub enum Codec {
     /// text at the start. [`Track::fourcc`] is `DXSA` if the colors have
     /// transparency, and otherwise `DXSB`.
     Xsub,
-    /// A whole subtitle file, such as SRT or SSA, in a single packet. It has the
+    /// A whole subtitle file, such as SRT, SSA or in MXF TTML, in a single packet. It has the
     /// times. After each [seek](crate::Reader::seek), the packet comes again.
     SubtitleFile,
     /// Text. In FLV it is in UTF-8, and the file does not tell how long to show it.
@@ -363,7 +367,7 @@ pub struct Descriptor {
 
 impl Track {
     /// The number of the track in the file. For MPEG-TS this is the PID, and
-    /// for AVI, ASF and RealMedia the number of the stream. Two
+    /// for AVI, ASF, RealMedia and MXF the number of the stream. Two
     /// tracks have the same one if they are mixed, as TrueHD and AC-3 are on
     /// Blu-ray discs.
     ///
@@ -376,6 +380,8 @@ impl Track {
     ///
     /// For FLV it is 8 for sound, 9 for video and 18 for text. If the track has a
     /// number other than 0, that follows it, such as `0x801`.
+    ///
+    /// For sound inside DV it is the same as that of the video.
     pub fn id(&self) -> u32 {
         self.id
     }
@@ -397,7 +403,7 @@ impl Track {
 
     /// The number that stands for the codec in the program map of MPEG-TS, or in
     /// each tag of FLV if there is no [`Track::fourcc`].
-    /// Otherwise 0.
+    /// In GXF and LXF it is the number of the type of media. Otherwise 0.
     pub fn stream_type(&self) -> u8 {
         self.stream_type
     }

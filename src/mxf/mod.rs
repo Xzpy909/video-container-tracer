@@ -20,6 +20,7 @@ mod video;
 use std::collections::VecDeque;
 use std::io::{Read, Seek};
 
+use crate::dv::System;
 use crate::frames::{Framer, Mark, reduced, video_codec};
 use crate::source::Source;
 use crate::{AudioInfo, Codec, Error, Packet, PcmFormat, Result, Track, TrackKind, VideoInfo};
@@ -303,7 +304,7 @@ impl<R: Read + Seek> Demuxer<R> {
                 let clip = clips.iter().find(|clip| clip.0 == number);
                 let clip = clip.map(|clip| clip.1.clone()).unwrap_or_default();
                 let is_only = clips.len() == 1;
-                let index = Some(&index).filter(|_| is_only);
+                let index = is_only.then_some(&index);
                 self.add_clip(&track, element, clip, index, unit_rate)?;
                 added.push(at);
             }
@@ -548,7 +549,7 @@ impl<R: Read + Seek> Demuxer<R> {
                 TrackKind::Video => {
                     let second = self.second_head(map, number)?;
                     // Without an order of its own for each part.
-                    let index = Some(&map.index).filter(|_| share == 1);
+                    let index = (share == 1).then_some(&map.index);
                     let video = video_of(&mut track, descriptor, index, [&head, &second]);
                     Contents::Video(Box::new(video))
                 }
@@ -1024,7 +1025,7 @@ fn is_clip(
             0 => u64::from(descriptor.channels) * u64::from(descriptor.bits.div_ceil(8)),
             block => block.into(),
         };
-        let second = size * u64::from(descriptor.sample_rate);
+        let second = size.saturating_mul(descriptor.sample_rate.into());
         let is_sound = kind_of_element(&element.klv) == TrackKind::Audio;
         is_sound && second > 0 && element.klv.length > second
     });
@@ -1179,7 +1180,7 @@ fn sample_size(track: &Track) -> Option<(u32, u32)> {
         _ => return None,
     };
     let size = size.checked_mul(audio.channels)?;
-    Some((audio.sample_rate, size)).filter(|_| size > 0)
+    (size > 0).then_some((audio.sample_rate, size))
 }
 
 /// Finds out what is known about a track.
@@ -1226,6 +1227,9 @@ fn describe(file_track: &FileTrack, element: Option<&Element>, head: &[u8]) -> T
             pixel_aspect: aspect.filter(|aspect| aspect.0 > 0 && aspect.1 > 0),
         });
     }
+    if let Some(system) = System::find(head, None).filter(|_| codec == Codec::Dv) {
+        track.video = Some(system.info(head));
+    }
     if codec == Codec::Uncompressed {
         let is_422 = descriptor.subsampling == (2, 1);
         // Older files do not say more.
@@ -1245,10 +1249,10 @@ fn describe(file_track: &FileTrack, element: Option<&Element>, head: &[u8]) -> T
 
 fn sound_info(codec: Codec, descriptor: &Descriptor) -> AudioInfo {
     let channels = descriptor.channels;
-    let mut bits = descriptor.bits.div_ceil(8) * 8;
+    let mut bits = descriptor.bits.div_ceil(8).saturating_mul(8);
     // A sample can take more space than it needs.
     if let Some(rest) = descriptor.block.checked_rem(channels) {
-        let each = descriptor.block / channels * 8;
+        let each = (descriptor.block / channels).saturating_mul(8);
         if rest == 0 && each >= bits && (8..=32).contains(&each) {
             bits = each;
         }

@@ -21,6 +21,7 @@ const MAX_BIDIRECTIONAL: usize = 32;
 
 pub(super) struct Video {
     pub pictures: Option<Pictures>,
+    codec: Codec,
     has_only_keys: bool,
     times: Times,
     /// A picture and the B-frames after it, with their places in the file.
@@ -47,6 +48,7 @@ impl Video {
         };
         Video {
             pictures: Pictures::new(codec),
+            codec,
             has_only_keys,
             times,
             group: Vec::new(),
@@ -60,6 +62,11 @@ impl Video {
         let found = found.unwrap_or_default();
         let is_key = match found.is_empty() {
             _ if self.has_only_keys => true,
+            // The first thing in a picture, which is half of the range of a number.
+            _ if self.codec == Codec::Ffv1 => match data {
+                &[high, low, ..] => u16::from_be_bytes([high, low]) >= 0x7f80,
+                _ => false,
+            },
             // Codecs that this does not know.
             true => self.pictures.is_none() || is_indexed_key,
             false => {

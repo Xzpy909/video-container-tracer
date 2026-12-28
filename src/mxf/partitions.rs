@@ -153,7 +153,7 @@ fn listed<R: Read + Seek>(source: &mut Source<R>, base: u64) -> Result<Option<Ve
         }
     }
     let has_header = all.iter().any(|partition| partition.offset == base);
-    Ok(Some(all).filter(|_| has_header))
+    Ok(has_header.then_some(all))
 }
 
 /// Goes from the last partition back to the first one.
