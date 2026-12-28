@@ -7,9 +7,10 @@ does not decode anything itself, and it does not write files.
 It is for the formats that [mkv-tracer](https://github.com/Xzpy909/mkv-tracer) and
 [mp4-tracer](https://github.com/Xzpy909/mp4-tracer) do not read. So far these are
 the MPEG family (transport streams, program streams, Video CDs and raw video),
-AVI and FLV. It is written from the public specifications: ISO/IEC 11172-1 and 13818-1
+AVI, FLV and ASF (WMV and WMA). It is written from the public specifications: ISO/IEC 11172-1 and 13818-1
 (ITU-T H.222.0), ETSI EN 300 468, the AVI RIFF File Reference and the OpenDML
-extensions, Adobe's specification of FLV, Enhanced RTMP, and those of the codecs.
+extensions, Adobe's specification of FLV, Enhanced RTMP, the
+Advanced Systems Format Specification, and those of the codecs.
 
 ## What works
 
@@ -120,17 +121,44 @@ What is left out:
 **F4V** has a similar name, but is MP4. [mp4-tracer](https://github.com/Xzpy909/mp4-tracer)
 reads it. Files that are named `.f4v` but contain FLV work here.
 
+### ASF, WMV and WMA
+
+| | |
+|---|---|
+| Files | `.wmv`, `.wma` and `.asf`, also recordings of streams, cut off, or with damaged parts |
+| Video | WMV 7, 8 and 9, VC-1, Microsoft's versions of MPEG-4, MPEG-4 Part 2, H.264, MPEG-2, Motion JPEG, and others by their four letters, such as those for screen recordings |
+| Sound | WMA 1, 2, Professional, Lossless and Voice, MP2, MP3, AAC, AC-3, uncompressed, and others by their number |
+| Times | Also with B-frames, where most programs write only when a picture is decoded |
+| Seeking | To the last key packet before a time, with or without an index |
+| Also | Languages and names of tracks, the shape of the pixels, and sound that was mixed up against losses |
+
+What is left out:
+
+- Files with DRM. Their tracks are listed as encrypted and have no packets.
+- Titles, cover art and other metadata, and markers (chapters)
+- Presentation times of H.264 with B-frames if the file has only the times of
+  decoding, as with FFmpeg. It is the same as in AVI then.
+- Which video tracks show the same with different bit rates. All of them are
+  listed.
+- Sound of recordings of Windows Media Center (`.dvr-ms`), and the correct times in
+  them. They are ASF, but have extensions of their own.
+
 ### Tests with real files
 
-So far everything was tested with files made by FFmpeg or by hand, and not with
-real discs, broadcasts, old AVI files or FLV files of websites. For DVDs and Video CDs, files made by
+ASF was tried with 201 public files from the web. 79 of these were only the first
+4 MB of larger ones. All 276,000 whole packets are the same as in FFmpeg, and seeking
+finds the right places. None of these files has DRM or WMV 9 with B-frames, which were
+only tested with small files made by hand. The same goes for sound that was mixed up.
+
+Everything else was so far only tested with files made by FFmpeg or by hand, and not
+with real discs, broadcasts, old AVI files or FLV files of websites. For DVDs and Video CDs, files made by
 mplex, dvdauthor, spumux and vcdimager were tried once as well. Files of DVD
 recorders were only imitated by joining others.
 
 PGS, DTS-HD, AC-3 inside TrueHD, and the languages and
 pages of DVB subtitles and teletext were only tested with small streams made by
 hand. The same goes for subtitle files in AVI, H.264 that is stored as in MP4, and
-damaged indexes. VVC, VC-1, WMV 9, MP1, DV and 3D video (MVC) were not tested at all.
+damaged indexes. VVC, VC-1 and WMV 9 outside of ASF, MP1, DV and 3D video (MVC) were not tested at all.
 In FLV, VP6, VVC, encrypted tracks, text, several tracks, and Opus, FLAC and AC-3 were
 only tested with small streams made by hand, or not at all.
 
@@ -155,7 +183,7 @@ while let Some(packet) = reader.next_packet()? {
 `Format::detect` tells from the first 2 KB whether this library can read a file.
 
 Unlike in MP4 and Matroska, H.264 and HEVC have start codes here, and the
-parameter sets are in the packets, or for FLV and some AVI files in `Track::config`. For
+parameter sets are in the packets, or for FLV and some AVI and ASF files in `Track::config`. For
 [r264-tracer](https://github.com/Xzpy909/r264-tracer), divide them into NAL units:
 
 ```rust
@@ -166,7 +194,7 @@ for unit in r264_tracer::nal::annex_b_units(&packet.data) {
 ```
 
 AAC in most formats has an ADTS header before each frame, which `AdtsReader` of
-[aac-tracer](https://github.com/Xzpy909/aac-tracer) reads. In FLV and
+[aac-tracer](https://github.com/Xzpy909/aac-tracer) reads. In FLV, ASF and
 some AVI files it has none, and `Track::config` has what the decoder needs.
 
 To see what is in a file:
@@ -179,10 +207,10 @@ cargo run --release --example packets -- clip.ts
 
 1. **MPEG-TS and M2TS** (done)
 2. **AVI and MPEG-PS** (done)
-3. **FLV** (done) **and WMV:** also ASF
+3. **FLV and WMV** (done)
 4. **Older web formats:** RealMedia, Ogg video
 5. **Cameras and studios:** MXF, GXF, LXF, raw DV
-6. **TV recordings:** WTV, DVR-MS, TiVo, Topfield, PVA
+6. **TV recordings:** WTV, DVR-MS (an extension of ASF), TiVo, Topfield, PVA
 7. **Raw video:** NUT, Y4M
 8. **Games and history:** Bink, Smacker, CRI, PSP, NSV, VIVO, FLIC, Amiga ANIM
 
@@ -200,7 +228,7 @@ what FFmpeg reads from them. `tests/structure.rs` and `tests/program_stream.rs`
 build streams by hand for what FFmpeg does not write.
 
 Larger tests run on request. This one makes 41 files with FFmpeg, with many codecs
-and layouts, 15 AVI files and 11 FLV files, and compares every packet. It also seeks in longer
+and layouts, 15 AVI files, 11 FLV files and 9 ASF files, and compares every packet. It also seeks in longer
 files, and needs 2.5 GB for a large one:
 
 ```sh

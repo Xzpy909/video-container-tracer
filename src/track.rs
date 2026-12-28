@@ -43,7 +43,7 @@ pub enum TrackKind {
 #[non_exhaustive]
 pub enum Codec {
     /// H.264. Packets are NAL units with start codes (Annex B), and the
-    /// parameter sets are among them, or for FLV and some AVI files in the
+    /// parameter sets are among them, or for FLV and some AVI and ASF files in the
     /// [configuration](Track::config). The same goes for HEVC and VVC.
     H264,
     /// The pictures for the second eye of 3D video, as Blu-ray discs have them
@@ -63,8 +63,9 @@ pub enum Codec {
     Mpeg2Video,
     /// MPEG-4 Part 2.
     Mpeg4Video,
-    /// VC-1, the Advanced Profile with start codes. In AVI, these can be missing
-    /// at the start of a packet.
+    /// VC-1, the Advanced Profile with start codes. In AVI and ASF, these can be
+    /// missing at the start of a packet, and the sequence header is in the
+    /// [configuration](Track::config), after a byte that does not belong to it.
     Vc1,
     /// Microsoft's first version of MPEG-4, which is not the same as Part 2.
     MsMpeg4V1,
@@ -108,6 +109,17 @@ pub enum Codec {
     /// AAC. If there is a [configuration](Track::config), packets are frames
     /// without a header. Otherwise each one starts with an ADTS header.
     Aac,
+    /// Windows Media Audio 1. What the decoder needs is in
+    /// [`Track::windows_format`]. The same goes for the other versions.
+    Wma1,
+    /// Windows Media Audio 2, which is also in files of later versions.
+    Wma2,
+    /// Windows Media Audio Professional.
+    WmaPro,
+    /// Windows Media Audio Lossless.
+    WmaLossless,
+    /// Windows Media Audio Voice.
+    WmaVoice,
     /// AAC in LATM, with a LOAS header at the start of each packet.
     AacLatm,
     /// MPEG-1 and MPEG-2 audio of all three layers.
@@ -187,7 +199,8 @@ impl Codec {
                 TrackKind::Video
             }
             Aac | AacLatm | Mp3 | Ac3 | Eac3 | Ac4 | Dts | TrueHd | Opus | Pcm | Smpte302
-            | Flac | Speex | Nellymoser | FlashAdpcm | ALaw | MuLaw => TrackKind::Audio,
+            | Wma1 | Wma2 | WmaPro | WmaLossless | WmaVoice | Flac | Speex | Nellymoser
+            | FlashAdpcm | ALaw | MuLaw => TrackKind::Audio,
             Pgs | TextSt | DvbSubtitle | Teletext | DvdSubtitle | SvcdSubtitle | CvdSubtitle
             | Xsub | SubtitleFile | Text => TrackKind::Subtitle,
             Other => TrackKind::Other,
@@ -279,7 +292,7 @@ pub struct Descriptor {
 
 impl Track {
     /// The number of the track in the file. For MPEG-TS this is the PID, and
-    /// for AVI the number of the stream. Two
+    /// for AVI and ASF the number of the stream. Two
     /// tracks have the same one if they are mixed, as TrueHD and AC-3 are on
     /// Blu-ray discs.
     ///
@@ -316,19 +329,19 @@ impl Track {
         self.stream_type
     }
 
-    /// The four letters that stand for the codec of a video track in AVI, such as
-    /// `DX50`, or of a track in FLV with Enhanced RTMP, such as `hvc1`.
+    /// The four letters that stand for the codec of a video track in AVI or ASF,
+    /// such as `DX50`, or of a track in FLV with Enhanced RTMP, such as `hvc1`.
     pub fn fourcc(&self) -> Option<[u8; 4]> {
         self.fourcc
     }
 
-    /// The number that stands for the codec of an audio track in AVI
+    /// The number that stands for the codec of an audio track in AVI or ASF
     /// (`wFormatTag`), such as 0x55 for MP3.
     pub fn format_tag(&self) -> Option<u16> {
         self.format_tag
     }
 
-    /// The format of a track in AVI, as decoders of Windows need it:
+    /// The format of a track in AVI or ASF, as decoders of Windows need it:
     /// `BITMAPINFOHEADER` for video, `WAVEFORMATEX` for sound, and what comes
     /// after them.
     pub fn windows_format(&self) -> Option<&[u8]> {
@@ -373,7 +386,8 @@ impl Track {
     }
 
     /// Whether the track is encrypted at the start of the file. Encrypted parts
-    /// are left out.
+    /// are left out. Tracks of ASF files that are protected with DRM have no
+    /// packets.
     pub fn is_encrypted(&self) -> bool {
         self.is_encrypted
     }

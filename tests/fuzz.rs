@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use std::{env, fs, panic, thread};
 
-use common::{Avi, AviIndex, Flv, ProgramStream, Stream, mp2, pes, pes_with_extension};
+use common::{Asf, Avi, AviIndex, Flv, ProgramStream, Stream, mp2, pes, pes_with_extension};
 use video_container_tracer::{Codec, Error, Reader};
 
 struct Random(u64);
@@ -45,6 +45,7 @@ fn clips() -> Vec<Vec<u8>> {
         "clip.avi",
         "clip.flv",
         "flash.flv",
+        "clip.wmv",
     ];
     let clips = names.map(|name| fs::read(format!("tests/data/{name}")).unwrap());
     clips
@@ -265,6 +266,55 @@ fn made_up_flv(random: &mut Random) -> Vec<u8> {
     flv.data
 }
 
+/// ASF with all kinds of streams.
+fn made_up_asf(random: &mut Random) -> Vec<u8> {
+    const FOURCCS: [&[u8; 4]; 7] = [
+        b"WMV2", b"WMV3", b"WVC1", b"MP4S", b"H264", b"MPG2", b"????",
+    ];
+    const TAGS: [u16; 6] = [1, 0x55, 0x161, 0xff, 0x2000, 0x2001];
+    const STARTS: [&[u8]; 7] = [
+        &[0, 0, 1, 0xb6, 0x90],
+        &[0, 0, 1, 0x0d, 0x80],
+        &[0, 0, 0, 1, 0x67, 66],
+        &[0, 0, 0, 3, 0x65, 1, 2],
+        &[0xff, 0xfd, 0x14, 0xc0],
+        &[0x0b, 0x77],
+        &[0, 0, 1, 0x0f, 0xca, 0, 1, 0xf0, 0x17, 0xff],
+    ];
+    let mut asf = Asf::default();
+    let count = 1 + random.below(3);
+    for number in 1..=count as u16 {
+        let config: [&[u8]; 3] = [
+            &[0x4e, 0x29, 0x1a, 0xf3],
+            &[0, 0, 0, 1, 0x0f, 0xca, 0, 1, 0xf0, 0x17, 0xff],
+            &[1, 66, 0, 10, 0xff, 0xe1, 0, 1, 0x67, 1, 0, 1, 0x68],
+        ];
+        if random.below(2) == 0 {
+            let fourcc = FOURCCS[random.below(FOURCCS.len())];
+            asf.video(number, fourcc, config[random.below(3)]);
+        } else {
+            let mixed: [&[u8]; 2] = [&[], &[3, 4, 0, 2, 0, 1, 0, 0]];
+            let tag = TAGS[random.below(TAGS.len())];
+            asf.sound(number, tag, 1, mixed[random.below(2)]);
+        }
+    }
+    let mut time = 0;
+    for number in 0..=random.below(80) {
+        let mut data = STARTS[random.below(STARTS.len())].to_vec();
+        data.extend((0..random.below(300)).map(|_| random.below(256) as u8));
+        time = [time + 40, time + 40, time + 40, 0, u32::MAX / 2][random.below(5)];
+        let stream = (1 + random.below(count) as u8) | [0, 128][random.below(2)];
+        asf.add(stream, number as u8, time, &data);
+    }
+    if random.below(2) == 0 {
+        let step = random.below(2000) as u64;
+        let entries = (0..random.below(9)).map(|_| random.below(100) as u32);
+        asf.index = Some((step, entries.collect()));
+    }
+    asf.is_broadcast = random.below(4) == 0;
+    asf.write(random.below(4000) as u64)
+}
+
 fn damage(random: &mut Random, data: &mut Vec<u8>) {
     let end = match random.below(3) {
         0 => data.len().min(1000),
@@ -321,11 +371,12 @@ fn read_some(random: &mut Random, data: Vec<u8>) {
 
 fn round(seed: u64, clips: &[Vec<u8>]) -> Duration {
     let mut random = Random::new(seed);
-    let mut data = match random.below(5 * clips.len()) {
+    let mut data = match random.below(6 * clips.len()) {
         index if index < clips.len() => clips[index].clone(),
         index if index < 2 * clips.len() => made_up_program(&mut random),
         index if index < 3 * clips.len() => made_up_avi(&mut random),
         index if index < 4 * clips.len() => made_up_flv(&mut random),
+        index if index < 5 * clips.len() => made_up_asf(&mut random),
         _ => made_up(&mut random),
     };
     for _ in 0..random.below(8) {

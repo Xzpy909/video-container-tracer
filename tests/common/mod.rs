@@ -412,3 +412,158 @@ pub fn with_sizes(data: &[u8]) -> Vec<u8> {
     }
     out
 }
+
+/// An ASF file that is being written. All data packets have 200 bytes.
+#[derive(Default)]
+pub struct Asf {
+    /// The objects of the header, and of its extension.
+    pub header: Vec<u8>,
+    pub extension: Vec<u8>,
+    /// The data packets.
+    pub data: Vec<u8>,
+    /// The time of each step and the numbers of data packets.
+    pub index: Option<(u64, Vec<u32>)>,
+    /// Whether it was recorded while it was sent.
+    pub is_broadcast: bool,
+}
+
+/// The number of the stream with 128 for a key, the number and the size of the
+/// object, where the payload starts in it, its time, and the contents.
+pub type AsfPayload<'a> = (u8, u8, usize, usize, u32, &'a [u8]);
+
+/// An identifier as people write it.
+pub fn guid(text: &str) -> Vec<u8> {
+    let digits: String = text.chars().filter(|&letter| letter != '-').collect();
+    let byte = |at: usize| u8::from_str_radix(&digits[2 * at..2 * at + 2], 16).unwrap();
+    let order = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+    order.into_iter().map(byte).collect()
+}
+
+pub fn asf_object(kind: &str, contents: &[u8]) -> Vec<u8> {
+    let size = (contents.len() as u64 + 24).to_le_bytes();
+    [&guid(kind)[..], &size, contents].concat()
+}
+
+/// Text in UTF-16, with a zero at the end.
+pub fn utf16(text: &str) -> Vec<u8> {
+    let units = text.encode_utf16().chain([0]);
+    units.flat_map(u16::to_le_bytes).collect()
+}
+
+impl Asf {
+    pub const PACKET: usize = 200;
+    /// How much later the times in the file are, in milliseconds.
+    pub const PREROLL: u32 = 3000;
+
+    /// The properties of a stream. `correction` is for sound that is mixed up.
+    pub fn properties(kind: &str, number: u16, format: &[u8], correction: &[u8]) -> Vec<u8> {
+        let mut data = guid(kind);
+        data.extend(match correction {
+            [] => guid("20FB5700-5B55-11CF-A8FD-00805F5C442B"),
+            _ => guid("BFC3CD50-618F-11CF-8BB2-00AA00B4E220"),
+        });
+        data.extend([0; 8]);
+        data.extend((format.len() as u32).to_le_bytes());
+        data.extend((correction.len() as u32).to_le_bytes());
+        data.extend(number.to_le_bytes());
+        data.extend([0; 4]);
+        data.extend(format);
+        data.extend(correction);
+        asf_object("B7DC0791-A9B7-11CF-8EE6-00C00C205365", &data)
+    }
+
+    /// Adds a stream with video of 64x48 pixels.
+    pub fn video(&mut self, number: u16, fourcc: &[u8; 4], extra: &[u8]) {
+        let size = (40 + extra.len() as u16).to_le_bytes();
+        let mut format = [64u32.to_le_bytes(), 48u32.to_le_bytes()].concat();
+        format.extend([2, size[0], size[1], size[0], size[1], 0, 0]);
+        format.extend(64u32.to_le_bytes());
+        format.extend(48u32.to_le_bytes());
+        format.extend([1, 0, 24, 0]);
+        format.extend(fourcc);
+        format.extend([0; 20]);
+        format.extend(extra);
+        let kind = "BC19EFC0-5B4D-11CF-A8FD-00805F5C442B";
+        let properties = Asf::properties(kind, number, &format, &[]);
+        self.header.extend(properties);
+    }
+
+    /// Adds a stream with sound of 8000 bytes per second.
+    pub fn sound(&mut self, number: u16, tag: u16, block: u16, correction: &[u8]) {
+        let mut format = tag.to_le_bytes().to_vec();
+        format.extend([1, 0, 0x40, 0x1f, 0, 0, 0x40, 0x1f, 0, 0]);
+        format.extend(block.to_le_bytes());
+        format.extend([8, 0, 0, 0]);
+        let kind = "F8699E40-5B4D-11CF-A8FD-00805F5C442B";
+        let properties = Asf::properties(kind, number, &format, correction);
+        self.header.extend(properties);
+    }
+
+    pub fn packet(&mut self, payloads: &[AsfPayload]) {
+        let mut data = vec![0x82, 0, 0, 0x11, 0x5d, 0, 0];
+        data.extend(payloads.first().map_or(0, |first| first.4).to_le_bytes());
+        data.extend([0, 0, 0x80 | payloads.len() as u8]);
+        for (stream, object, size, start, time, contents) in payloads {
+            data.extend([*stream, *object]);
+            data.extend((*start as u32).to_le_bytes());
+            data.push(8);
+            data.extend((*size as u32).to_le_bytes());
+            data.extend((time + Asf::PREROLL).to_le_bytes());
+            data.extend((contents.len() as u16).to_le_bytes());
+            data.extend(*contents);
+        }
+        let padding = Asf::PACKET - data.len();
+        data[5..7].copy_from_slice(&(padding as u16).to_le_bytes());
+        data.resize(Asf::PACKET, 0);
+        self.data.extend(data);
+    }
+
+    /// Adds an object of a stream, in as many data packets as it needs.
+    pub fn add(&mut self, stream: u8, object: u8, time: u32, contents: &[u8]) {
+        for (number, part) in contents.chunks(150).enumerate() {
+            self.packet(&[(stream, object, contents.len(), number * 150, time, part)]);
+        }
+    }
+
+    pub fn write(&self, milliseconds: u64) -> Vec<u8> {
+        let count = (self.data.len() / Asf::PACKET) as u64;
+        let mut properties = vec![0; 32];
+        properties.extend(count.to_le_bytes());
+        let duration = milliseconds + u64::from(Asf::PREROLL);
+        properties.extend((duration * 10_000).to_le_bytes());
+        properties.extend([0; 8]);
+        properties.extend(u64::from(Asf::PREROLL).to_le_bytes());
+        properties.extend([u8::from(self.is_broadcast), 0, 0, 0]);
+        properties.extend((Asf::PACKET as u32).to_le_bytes());
+        properties.extend((Asf::PACKET as u32).to_le_bytes());
+        properties.extend([0; 4]);
+        let mut extension = guid("ABD3D211-A9BA-11CF-8EE6-00C00C205365");
+        extension.extend([6, 0]);
+        extension.extend((self.extension.len() as u32).to_le_bytes());
+        extension.extend(&self.extension);
+        let objects = [
+            asf_object("8CABDCA1-A947-11CF-8EE4-00C00C205365", &properties),
+            asf_object("5FBF03B5-A92E-11CF-8EE3-00C00C205365", &extension),
+            self.header.clone(),
+        ];
+        let header = [&[4, 0, 0, 0, 1, 2], &objects.concat()[..]].concat();
+        let mut data = vec![0; 16];
+        data.extend(count.to_le_bytes());
+        data.extend([1, 1]);
+        data.extend(&self.data);
+        let mut out = asf_object("75B22630-668E-11CF-A6D9-00AA0062CE6C", &header);
+        out.extend(asf_object("75B22636-668E-11CF-A6D9-00AA0062CE6C", &data));
+        if let Some((step, packets)) = &self.index {
+            let mut index = vec![0; 16];
+            index.extend((step * 10_000).to_le_bytes());
+            index.extend([1, 0, 0, 0]);
+            index.extend((packets.len() as u32).to_le_bytes());
+            for packet in packets {
+                index.extend(packet.to_le_bytes());
+                index.extend([1, 0]);
+            }
+            out.extend(asf_object("33000890-E5B1-11CF-89F4-00A0C90349CB", &index));
+        }
+        out
+    }
+}

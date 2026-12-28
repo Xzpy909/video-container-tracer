@@ -458,6 +458,7 @@ fn seeking_in_a_long_file() {
         ("long.vob", format!("{mpeg2} -c:a ac3")),
         ("long.mpg", format!("{mpeg2} -c:a mp2 -f mpeg")),
         ("long.m2v", format!("{mpeg2} -map 0:v")),
+        ("long.wmv", "-c:v wmv2 -b:v 4M -g 100 -c:a wmav2".to_owned()),
         ("long.flv", format!("{X264} -b:v 4M -g 100 {AAC}")),
     ] {
         let (data, _, _) = make(name, 120, &options);
@@ -612,7 +613,7 @@ fn avi_matches_ffmpeg() {
             "-c:v msmpeg4v2 -g 25 -c:a pcm_s16le -ac 2",
             [MsMpeg4V2, Pcm],
         ),
-        ("wmv1.avi", "-c:v wmv1 -g 25 -c:a wmav2", [Wmv1, Other]),
+        ("wmv1.avi", "-c:v wmv1 -g 25 -c:a wmav2", [Wmv1, Wma2]),
         ("wmv2.avi", "-c:v wmv2 -g 25 -c:a pcm_u8", [Wmv2, Pcm]),
         ("mjpeg.avi", "-c:v mjpeg -c:a pcm_f32le", [Mjpeg, Pcm]),
         (
@@ -814,5 +815,102 @@ fn flv_decodes_to_the_same() {
         let expected = decode(&data, "flv");
         assert_eq!(expected.len(), 100);
         assert_eq!(decode(&stream, format), expected, "{name}");
+    }
+}
+
+fn compare_asf(name: &str, options: &str, codecs: &[Codec]) {
+    let (data, list, _) = make(name, 4, options);
+    let mut reader = open(data);
+    assert_eq!(reader.format(), Format::Asf, "{name}");
+    let duration = reader.duration().unwrap();
+    assert!(
+        (duration - 4_000_000_000).abs() < 100_000_000,
+        "{name}: {duration}"
+    );
+    let packets = packets(&mut reader);
+    let found: Vec<_> = reader.tracks().iter().map(|track| track.codec()).collect();
+    assert_eq!(found, codecs, "{name}");
+    let theirs: Vec<Vec<&str>> = list.lines().map(|line| line.split(',').collect()).collect();
+    for (index, track) in reader.tracks().iter().enumerate() {
+        let ours: Vec<_> = packets.iter().filter(|p| p.track == index).collect();
+        let theirs = theirs
+            .iter()
+            .filter(|fields| fields[0] == index.to_string());
+        let theirs: Vec<_> = theirs.collect();
+        println!("{name}: {:?}, {} packets", track.codec(), ours.len());
+        assert_eq!(ours.len(), theirs.len(), "{name}: track {index}");
+        if options.contains("-bf 2") && track.codec() != Codec::H264 && index == 0 {
+            // The first picture is decoded at 0 and shown when the next one is.
+            let mut times: Vec<_> = ours.iter().map(|packet| packet.time.unwrap()).collect();
+            times.sort();
+            assert!(
+                times.into_iter().eq((1..=100).map(|n| n * 40_000_000)),
+                "{name}"
+            );
+        }
+        for (packet, fields) in ours.iter().zip(theirs) {
+            // FFmpeg does not find out all times either, and rounds in other ways
+            // where frames start inside of a media object.
+            let same = |time: Option<i64>, expected: &str| match (time, expected.parse::<i64>()) {
+                (Some(time), Ok(expected)) => (time / 1_000_000 - expected).abs() <= 1,
+                _ => true,
+            };
+            // For H.264, only the time of decoding is in the file, and for MPEG-2
+            // FFmpeg only guesses.
+            if !matches!(track.codec(), Codec::H264 | Codec::Mpeg2Video) {
+                assert!(same(packet.time, fields[1]), "{name}: {fields:?}");
+            }
+            let decode_time = packet.decode_time.or(packet.time);
+            assert!(same(decode_time, fields[2]), "{name}: {fields:?}");
+            assert_eq!(packet.data.len().to_string(), fields[3], "{name}");
+            assert_eq!(packet.is_key, fields[4].starts_with('K'), "{name}");
+            assert!(!packet.is_damaged, "{name}");
+            let hash = format!("CRC32:{:08x}", crc32(&packet.data));
+            let with_sizes = format!("CRC32:{:08x}", crc32(&with_sizes(&packet.data)));
+            assert!([hash, with_sizes].contains(&fields[5].to_owned()), "{name}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs FFmpeg"]
+fn asf_matches_ffmpeg() {
+    use Codec::*;
+    for (name, options, codecs) in [
+        ("wmv2.wmv", "-c:v wmv2 -g 25 -c:a wmav2", [Wmv2, Wma2]),
+        ("wmv1.wmv", "-c:v wmv1 -g 25 -c:a wmav1", [Wmv1, Wma1]),
+        (
+            "small.wmv",
+            "-c:v wmv2 -g 25 -c:a wmav2 -packet_size 500",
+            [Wmv2, Wma2],
+        ),
+        (
+            "large.wmv",
+            "-c:v wmv2 -g 25 -c:a wmav2 -packet_size 60000",
+            [Wmv2, Wma2],
+        ),
+        (
+            "msmpeg4.asf",
+            "-c:v msmpeg4 -g 25 -c:a libmp3lame",
+            [MsMpeg4V3, Mp3],
+        ),
+        (
+            "mpeg4.asf",
+            "-c:v mpeg4 -bf 2 -g 25 -c:a ac3",
+            [Mpeg4Video, Ac3],
+        ),
+        (
+            "mpeg2.asf",
+            "-c:v mpeg2video -bf 2 -g 25 -c:a mp2",
+            [Mpeg2Video, Mp3],
+        ),
+        (
+            "h264.asf",
+            "-c:v libx264 -bf 2 -pix_fmt yuv420p -c:a aac",
+            [H264, Aac],
+        ),
+        ("mjpeg.asf", "-c:v mjpeg -c:a pcm_s16le", [Mjpeg, Pcm]),
+    ] {
+        compare_asf(name, options, &codecs);
     }
 }
