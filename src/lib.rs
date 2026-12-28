@@ -6,7 +6,7 @@
 //! The formats are:
 //!
 //! - MPEG transport streams, as in broadcasts (`.ts`) and on Blu-ray discs and
-//!   AVCHD cameras (`.m2ts`, `.mts`)
+//!   AVCHD cameras (`.m2ts`, `.mts`), also with the header of Topfield's recorders (`.rec`)
 //! - MPEG program streams (`.mpg`), as on DVDs (`.vob`), from DVD recorders
 //!   (`.vro`) and on Video CDs (`.dat`)
 //! - MPEG-1 and MPEG-2 video without a container (`.m2v`)
@@ -19,6 +19,8 @@
 //! - GXF and LXF of servers for television (`.gxf`, `.lxf`)
 //! - MXF of cameras, editing programs, broadcasters and digital cinema (`.mxf`)
 //! - WTV and DVR-MS of Windows Media Center (`.wtv`, `.dvr-ms`)
+//! - PVA of cards for digital television (`.pva`)
+//! - Recordings of TiVo (`.ty`, `.tmf`), and what the encrypted ones (`.TiVo`) contain
 //!
 //! It is written from the public specifications: ISO/IEC 11172-1 and 13818-1
 //! (ITU-T H.222.0), ETSI EN 300 468, the AVI RIFF File Reference and the OpenDML
@@ -27,7 +29,8 @@
 //! SMPTE ST 314 and ST 370 for DV, SMPTE ST 360 and RDD 14 for GXF, SMPTE ST 377-1
 //! and those that go with it for MXF, and those of
 //! the codecs, as far as they tell where a picture or a frame of sound starts and ends.
-//! RealVideo, RealAudio, OGM, LXF, WTV and DVR-MS have none that is public, so what is known about them is
+//! RealVideo, RealAudio, OGM, LXF, TiVo, WTV and DVR-MS have none that is public, so what
+//! is known about them is
 //! from others.
 //!
 //! All times and durations are in nanoseconds.
@@ -68,11 +71,13 @@ mod mxf;
 mod ogg;
 mod pes;
 mod ps;
+mod pva;
 mod raw;
 mod reader;
 mod rm;
 mod server;
 mod source;
+mod tivo;
 mod track;
 mod ts;
 mod windows;

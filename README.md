@@ -8,8 +8,9 @@ It is for the formats that [mkv-tracer](https://github.com/Xzpy909/mkv-tracer) a
 [mp4-tracer](https://github.com/Xzpy909/mp4-tracer) do not read. So far these are
 the MPEG family (transport streams, program streams, Video CDs and raw video),
 AVI, FLV, ASF (WMV and WMA), RealMedia, Ogg (OGV and OGM), raw DV, GXF, LXF,
-MXF, and the recordings of Windows Media Center (WTV and DVR-MS). It is written from
-the public specifications: ISO/IEC 11172-1 and 13818-1 (ITU-T H.222.0), ETSI EN 300 468, the
+MXF, and recordings of Windows Media Center (WTV and DVR-MS), TiVo, Topfield and PVA.
+It is written from the public specifications: ISO/IEC 11172-1 and 13818-1
+(ITU-T H.222.0), ETSI EN 300 468, the
 AVI RIFF File Reference and the OpenDML extensions, Adobe's specification of FLV,
 Enhanced RTMP, the Advanced Systems Format Specification, the RealMedia File Format,
 RFC 3533 for Ogg, IEC 61834 and SMPTE ST 314 and ST 370 for DV, SMPTE ST 360 and
@@ -17,7 +18,8 @@ RDD 14 for GXF, SMPTE ST 377-1 and those that go with it for MXF, and those of t
 codecs. RealVideo and RealAudio have none that is
 public. What is needed of them here is known from FFmpeg and others who worked it out.
 OGM and LXF never had one either, so these parts follow real files, and those of
-ogmtools or what FFmpeg knows. The same goes for WTV, and for what DVR-MS adds to ASF.
+ogmtools or what FFmpeg knows. The same goes for TiVo, PVA and WTV, and for what DVR-MS
+adds to ASF.
 
 ## What works
 
@@ -25,7 +27,7 @@ ogmtools or what FFmpeg knows. The same goes for WTV, and for what DVR-MS adds t
 
 | | |
 |---|---|
-| Files | MPEG-TS (`.ts`), also with error correction (204 and 208 bytes), and M2TS from Blu-ray discs and AVCHD cameras (`.m2ts`, `.mts`) |
+| Files | MPEG-TS (`.ts`), also with error correction (204 and 208 bytes), M2TS from Blu-ray discs and AVCHD cameras (`.m2ts`, `.mts`), and recordings of Topfield (`.rec`) |
 | Video | H.264, HEVC, VVC, MPEG-1, MPEG-2, MPEG-4 Part 2, VC-1 |
 | Sound | AAC (ADTS and LATM), MP1, MP2, MP3, AC-3, E-AC-3, DTS and DTS-HD, TrueHD, Opus, uncompressed audio of Blu-ray discs |
 | Subtitles | PGS, DVB subtitles, teletext, with languages and pages |
@@ -41,8 +43,13 @@ sound. Two fields in H.264 or MPEG-2 make one picture.
 Recordings often have damaged parts. Reading goes on after them, and packets that
 lack something are marked with `Packet::is_damaged`.
 
+Topfield's recorders put a header before the stream. It tells which program was recorded,
+so `Reader::programs` leaves out the others of the same channel, of which there is nothing
+in the file.
+
 What is left out:
 
+- The title, description and date in the header of Topfield
 - Encrypted parts, and Blu-ray discs that are still encrypted
 - Chapters, titles and the order of files of a Blu-ray disc, which are in other
   files next to the `.m2ts` files
@@ -311,6 +318,41 @@ What is left out:
 - If the type of a stream changes in the middle, what follows is another track. After
   seeking over a change that was not read yet, it is not noticed until the next one.
 
+### TiVo
+
+| | |
+|---|---|
+| Files | `.ty` and `.ty+` from the recorder itself, also without the chunk that describes the recording, and `.tmf`, which is an archive of these. `.TiVo` files that were copied to a computer are encrypted |
+| Video | MPEG-2 |
+| Sound | MP2, AC-3 |
+| Subtitles | The captions of both fields (CEA-608), as pairs of bytes with their time. The second field also has the names of programs (XDS) |
+| Times | Of every picture. If the clock starts again in the middle, the times here go on |
+| Seeking | To the last key picture before a time, without an index |
+
+Captions are stored in the order in which they are shown, unlike the pictures, and have no
+time of their own. Each gets the time of the picture that is shown at that point, which
+can be wrong by one picture, or by a few where the recorder wrote several at once.
+
+`.TiVo` files need the key of the owner. Their tracks are listed as encrypted, with what
+is known about them, and have no packets.
+
+What is left out:
+
+- Titles and descriptions, and data for the recorder
+- Captions that are inside of the video, which is also the case for other formats
+
+### PVA
+
+| | |
+|---|---|
+| Files | `.pva` of TechnoTrend's cards and programs for digital television, also cut off or with damaged parts |
+| Video | MPEG-2 |
+| Sound | MP2, AC-3 |
+| Times | Of every picture. Video has only a part of its time, which is completed with that of the sound. If the clock starts again in the middle, the times here go on |
+| Seeking | To the last key picture before a time, without an index. Sound starts at the next place that has a time |
+
+PVA has no subtitles or teletext.
+
 ### Tests with real files
 
 WTV was tried with 14 public files and DVR-MS with 20, up to 1 GB large. The contents of
@@ -320,6 +362,17 @@ times are the same too, except that FFmpeg does not count from the first one, an
 for a few frames of AC-3 at the start. Seeking finds the right places. DVB subtitles,
 teletext and captions were compared with the parts in the files. None of the files is
 encrypted, so this was only tested with files made by hand.
+
+Other recordings were tried with 14 public files: 4 of TiVo and an archive of one, an encrypted
+one, one of Topfield, and 7 of PVA. Of two large ones, only the first 60 and 20 MB were
+used. Pictures and sound are the same as in FFmpeg, except for a zero that belongs to the
+next picture in a few places. The times are the same too, up to where the clock starts
+again. FFmpeg stops at the damaged part of one PVA file and loses sound in two others. For
+these, the contents were put into a program stream, which FFmpeg reads the same way.
+Seeking finds the right places. No real files of TiVo with AC-3, from its first recorders
+for satellite, or encrypted ones with a transport stream were found, and none from
+Topfield's recorders for HD. AC-3, divided headers and an encrypted transport stream were
+tested with files made by hand.
 
 MXF was tried with 124 public files, many of them from reports of errors. 23 of these
 were only the first 42 MB of larger ones. 122 can be read. The other two have no start,
@@ -420,7 +473,7 @@ cargo run --release --example packets -- clip.ts
 3. **FLV and WMV** (done)
 4. **Older web formats:** RealMedia and Ogg video (done)
 5. **Cameras and studios:** MXF, GXF, LXF, raw DV (done)
-6. **TV recordings:** WTV and DVR-MS (done), TiVo, Topfield, PVA
+6. **TV recordings:** WTV, DVR-MS, TiVo, Topfield, PVA (done)
 7. **Raw video:** NUT, Y4M
 8. **Games and history:** Bink, Smacker, CRI, PSP, NSV, VIVO, FLIC, Amiga ANIM
 
@@ -429,7 +482,9 @@ a format is in a folder of its own, such as `src/ts` and `src/ps`. `src/frames`
 divides streams into pictures and frames of sound, and `src/pes.rs` reads PES
 packets. `src/windows.rs` has the headers and codec names of Windows, which are also
 in WMV. `src/dv` reads frames of DV and the sound in them, also for AVI, and
-`src/server` reads both GXF and LXF, and `src/media_center` both WTV and DVR-MS. `src/lengths.rs` converts H.264, HEVC and VVC that are stored as in MP4.
+`src/server` reads both GXF and LXF, and `src/media_center` both WTV and DVR-MS.
+`src/pva.rs` and `src/tivo` only find the packets of their formats, and `src/ps` does the
+rest. `src/lengths.rs` converts H.264, HEVC and VVC that are stored as in MP4.
 
 ## Tests
 
@@ -437,7 +492,8 @@ in WMV. `src/dv` reads frames of DV and the sound in them, also for AVI, and
 `tests/data/generate.sh` from synthetic pictures and sound, and are compared with
 what FFmpeg reads from them. `tests/structure.rs` and `tests/program_stream.rs`
 build streams by hand for what FFmpeg does not write, and so do `tests/dv.rs`,
-`tests/server.rs`, `tests/mxf.rs` and `tests/media_center.rs`. One clip, `clip.ogm`, comes from
+`tests/server.rs`, `tests/mxf.rs`, `tests/recorders.rs` and `tests/media_center.rs`. One
+clip, `clip.ogm`, comes from
 ogmtools.
 
 Larger tests run on request. This one makes 41 files with FFmpeg, with many codecs

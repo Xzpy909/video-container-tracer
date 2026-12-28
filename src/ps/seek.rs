@@ -1,10 +1,8 @@
 //! Finding places by their time. There is no index, so this looks at the times
 //! in several places of the file.
 
-use std::io::{Read, Seek};
-
-use super::{Demuxer, Key, Kind, Start};
-use crate::frames::precise_time;
+use super::{Demuxer, Key, Kind, Packets, Start};
+use crate::frames::{Frame, precise_time};
 use crate::ts::is_sound_or_video;
 use crate::{Codec, Result, TrackKind};
 
@@ -14,7 +12,12 @@ const SHORT: u64 = 256 << 10;
 /// What to look at first when going back.
 const FIRST_STEP: u64 = 1 << 20;
 
-impl<R: Read + Seek> Demuxer<R> {
+/// Whether a picture of MPEG-1 or MPEG-2 comes without a sequence header.
+fn lacks_header(frame: &Frame) -> bool {
+    frame.display.is_some() && !frame.data.starts_with(&[0, 0, 1, 0xb3])
+}
+
+impl<P: Packets> Demuxer<P> {
     pub fn seek(&mut self, time: i64) -> Result<()> {
         let is_selected = |&track: &usize| self.states[track].is_selected;
         let selected = || (0..self.tracks.len()).filter(is_selected);
@@ -132,6 +135,7 @@ impl<R: Read + Seek> Demuxer<R> {
         let mut found = None;
         // The last key packet, and how many started in the same place.
         let mut last = (u64::MAX, 0);
+        let mut is_first = P::HAS_ROUGH_CLOCK && from > self.segments[segment].position;
         self.go_to(from);
         loop {
             let goes_on = self.read_item()?;
@@ -146,7 +150,9 @@ impl<R: Read + Seek> Demuxer<R> {
                 if decoding.or(presentation).is_some_and(|there| there > time) {
                     return Ok(found);
                 }
-                if !frame.is_key {
+                // The headers of the first picture can be in a packet before this part.
+                let is_partial = std::mem::take(&mut is_first) && lacks_header(frame);
+                if !frame.is_key || is_partial {
                     continue;
                 }
                 last = match last {

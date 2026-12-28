@@ -9,6 +9,9 @@ use crate::{AudioInfo, Codec};
 pub(super) struct SoundFramer {
     parser: Parser,
     pub buffer: Buffer,
+    /// How many bytes can follow a frame that do not belong to it. Some recorders of
+    /// TiVo write these after AC-3.
+    padding: usize,
     /// Whether the next frame starts where the last one ended.
     is_synced: bool,
     /// The last time in the stream.
@@ -34,11 +37,21 @@ enum Next {
     Garbage,
 }
 
+/// Whether a frame starts after the padding, or `None` if there is not enough data to
+/// tell.
+fn follows_padding(parser: &mut Parser, data: &[u8], padding: usize) -> Option<bool> {
+    if padding == 0 {
+        return Some(false);
+    }
+    Some(parser.parse(data.get(padding..)?, false)?.size > 0)
+}
+
 impl SoundFramer {
     pub fn new(codec: Codec) -> Option<SoundFramer> {
         Some(SoundFramer {
             parser: Parser::new(codec)?,
             buffer: Buffer::default(),
+            padding: if codec == Codec::Ac3 { 2 } else { 0 },
             is_synced: false,
             clock: None,
             info: None,
@@ -63,6 +76,16 @@ impl SoundFramer {
             match self.next(is_end) {
                 Next::Unknown => return,
                 Next::Garbage => {
+                    if self.is_synced {
+                        match follows_padding(&mut self.parser, self.buffer.data(), self.padding) {
+                            Some(true) => {
+                                self.buffer.skip(self.padding);
+                                continue;
+                            }
+                            None if !is_end => return,
+                            _ => {}
+                        }
+                    }
                     self.is_synced = false;
                     let rest = &self.buffer.data()[1..];
                     let next = rest.iter().position(|&byte| self.parser.can_start(byte));
@@ -96,7 +119,11 @@ impl SoundFramer {
                 None => return Next::Unknown,
                 Some(next) if next.size == 0 => {
                     if !is_confirmed {
-                        return Next::Garbage;
+                        match follows_padding(&mut self.parser, after, self.padding) {
+                            Some(true) => {}
+                            None if !is_end => return Next::Unknown,
+                            _ => return Next::Garbage,
+                        }
                     }
                     break;
                 }

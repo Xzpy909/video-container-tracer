@@ -37,6 +37,8 @@ pub(crate) struct Demuxer<R> {
     /// Whether everything was read.
     is_at_end: bool,
     programs: Vec<Program>,
+    /// The only program of which there is anything, if the file tells.
+    recorded: Option<u16>,
     /// Names of programs, also of others than those in the file.
     services: Vec<Service>,
     tracks: Vec<Track>,
@@ -159,6 +161,15 @@ fn split(packet: &[u8; PACKET]) -> Option<(Header, &[u8])> {
     Some((header, contents))
 }
 
+/// Topfield's recorders put a header before the stream. The list of programs still has
+/// all those of the channel, but only one is recorded, and the header has its number.
+fn topfield_program<R: Read + Seek>(source: &mut Source<R>) -> Result<Option<u16>> {
+    let mut header = [0; 20];
+    let count = source.read_at(0, &mut header)?;
+    let is_topfield = count == header.len() && header.starts_with(b"TFrc");
+    Ok(is_topfield.then(|| u16::from_be_bytes([header[18], header[19]])))
+}
+
 pub(crate) fn is_sound_or_video(track: &Track) -> bool {
     matches!(track.kind(), TrackKind::Video | TrackKind::Audio)
 }
@@ -166,12 +177,14 @@ pub(crate) fn is_sound_or_video(track: &Track) -> bool {
 impl<R: Read + Seek> Demuxer<R> {
     pub fn open(mut source: Source<R>) -> Result<Demuxer<R>> {
         let layout = Layout::find(&mut source)?;
+        let recorded = topfield_program(&mut source)?;
         let mut demuxer = Demuxer {
             source,
             layout,
             position: layout.first,
             is_at_end: false,
             programs: Vec::new(),
+            recorded,
             services: Vec::new(),
             tracks: Vec::new(),
             states: Vec::new(),
@@ -209,6 +222,12 @@ impl<R: Read + Seek> Demuxer<R> {
 
     pub fn duration(&self) -> Option<i64> {
         self.duration
+    }
+
+    /// Says that everything is encrypted, also what does not look like it.
+    pub fn mark_encrypted(&mut self) {
+        let tracks = self.tracks.iter_mut();
+        tracks.for_each(|track| track.is_encrypted = true);
     }
 
     /// Reads the start of the file, until every track has shown what it is.
@@ -414,7 +433,12 @@ impl<R: Read + Seek> Demuxer<R> {
         let Some(programs) = tables::programs(section) else {
             return false;
         };
+        let is_recorded = |number: u16| self.recorded == Some(number);
+        let has_recorded = programs.iter().any(|&(number, _)| is_recorded(number));
         for (number, pid) in programs {
+            if has_recorded && self.recorded != Some(number) {
+                continue;
+            }
             self.add_program(number);
             if self.pids[usize::from(pid)] == Pid::Unknown {
                 self.add_table(pid);

@@ -251,8 +251,10 @@ pub enum Codec {
     /// Kate, which has text with styles and pictures. The
     /// [configuration](Track::config) has all headers, as for Theora.
     Kate,
-    /// Captions of North America (CEA-608) in tracks of their own, as WTV and DVR-MS
-    /// have them. A packet is a pair of bytes with parity.
+    /// Captions of North American television (CEA-608). A packet has one or more pairs
+    /// of bytes, with their parity bits. For TiVo, they are of one field, and
+    /// [`Track::id`] is its number, 1 or 2. Captions that are inside of the video are not
+    /// listed as tracks.
     Cea608,
     /// Captions of digital television in North America (CEA-708), as in WTV and
     /// DVR-MS. A packet is one of `DTVCC`, from its header on.

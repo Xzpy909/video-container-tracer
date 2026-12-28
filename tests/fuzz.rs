@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use std::{env, fs, panic, thread};
 
 use common::{
-    Asf, Avi, AviIndex, Dv, Flv, Gxf, Lxf, Mxf, MxfEnd, Ogg, ProgramStream, Rm, Stream, Wtv,
-    media_type, mp2, mpeg2, pes, pes_with_extension,
+    Asf, Avi, AviIndex, Dv, Flv, Gxf, Lxf, Mxf, MxfEnd, Ogg, ProgramStream, Pva, Rm, Stream, Ty,
+    Wtv, archive, media_type, mp2, mpeg2, pes, pes_with_extension, protected,
 };
 use video_container_tracer::{Codec, Error, Reader};
 
@@ -599,6 +599,52 @@ fn some_dv(random: &mut Random) -> Dv {
 }
 
 /// A picture of any kind, or something else.
+/// A recording of TiVo, PVA, or an encrypted file of TiVo.
+fn made_up_recording(random: &mut Random) -> Vec<u8> {
+    let kind = random.below(8);
+    if kind == 0 {
+        let stream = made_up_program(random);
+        return protected(random.below(4) == 0, &stream);
+    }
+    let mut ty = Ty::default();
+    let mut pva = Pva::default();
+    if random.below(4) > 0 {
+        ty.master();
+    }
+    let mut time = 90_000 * random.below(100_000) as u64;
+    let id = [0xc0, 0xc0, 0xbd][random.below(3)];
+    for number in 0..1 + random.below(60) {
+        time += 3600;
+        match random.below(30) {
+            0 => time = 90_000 * random.below(100_000) as u64,
+            1 => ty.end_chunk(),
+            2 => ty.record(random.below(16) as u8, 0xc0, &mp2(1)[..random.below(20)]),
+            3 => ty.record(
+                random.below(16) as u8,
+                0xe0,
+                &[0, 0, 1, 0xe0, 0, 0, 0x80, 0x80],
+            ),
+            _ => {}
+        }
+        let size = 20 + random.below(500);
+        let picture = mpeg2(['I', 'P', 'B'][random.below(3)], number as u16, 101);
+        ty.captions(1 + random.below(2) as u8, [random.below(256) as u8, 0x20]);
+        ty.video(time, &picture);
+        pva.video(time, &picture, size);
+        ty.sound(if id == 0xbd { 9 } else { 3 }, id, time, &mp2(number as u8));
+        pva.sound(id, time, &mp2(number as u8), size);
+    }
+    ty.end_chunk();
+    match kind {
+        1..=3 => pva.data,
+        4 => {
+            let half = ty.data.len() / 2;
+            archive(&[("a.ty", &ty.data[..half]), ("b.ty", &ty.data[half..])])
+        }
+        _ => ty.data,
+    }
+}
+
 fn picture(random: &mut Random) -> Vec<u8> {
     let kind = ['I', 'P', 'B', 'B'][random.below(4)];
     let mut data = mpeg2(kind, random.below(1024) as u16, random.below(200));
@@ -880,7 +926,7 @@ fn read_some(random: &mut Random, data: Vec<u8>) {
 
 fn round(seed: u64, clips: &[Vec<u8>]) -> Duration {
     let mut random = Random::new(seed);
-    let mut data = match random.below(13 * clips.len()) {
+    let mut data = match random.below(14 * clips.len()) {
         index if index < clips.len() => clips[index].clone(),
         index if index < 2 * clips.len() => made_up_program(&mut random),
         index if index < 3 * clips.len() => made_up_avi(&mut random),
@@ -893,6 +939,7 @@ fn round(seed: u64, clips: &[Vec<u8>]) -> Duration {
         index if index < 10 * clips.len() => made_up_mxf(&mut random),
         index if index < 11 * clips.len() => made_up_wtv(&mut random),
         index if index < 12 * clips.len() => made_up_dvr_ms(&mut random),
+        index if index < 13 * clips.len() => made_up_recording(&mut random),
         // Larger than the others.
         index if index % 8 == 0 => made_up_dv(&mut random),
         _ => made_up_lxf(&mut random),
