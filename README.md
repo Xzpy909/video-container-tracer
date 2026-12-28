@@ -6,10 +6,10 @@ does not decode anything itself, and it does not write files.
 
 It is for the formats that [mkv-tracer](https://github.com/Xzpy909/mkv-tracer) and
 [mp4-tracer](https://github.com/Xzpy909/mp4-tracer) do not read. So far these are
-the MPEG family (transport streams, program streams, Video CDs and raw video) and
-AVI. It is written from the public specifications: ISO/IEC 11172-1 and 13818-1
+the MPEG family (transport streams, program streams, Video CDs and raw video),
+AVI and FLV. It is written from the public specifications: ISO/IEC 11172-1 and 13818-1
 (ITU-T H.222.0), ETSI EN 300 468, the AVI RIFF File Reference and the OpenDML
-extensions, and those of the codecs.
+extensions, Adobe's specification of FLV, Enhanced RTMP, and those of the codecs.
 
 ## What works
 
@@ -93,10 +93,37 @@ What is left out:
 
 If the index is missing or damaged, opening goes through the whole file.
 
+### FLV
+
+| | |
+|---|---|
+| Files | `.flv`, also from recorders of streams, cut off, or with a wrong header |
+| Video | Sorenson H.263, Screen Video 1 and 2, VP6 with and without transparency, H.264, and HEVC, VVC, AV1, VP8, VP9 of Enhanced RTMP. Also HEVC in the way that was common before that |
+| Sound | MP3, AAC, Nellymoser, Speex, ADPCM, A-law, µ-law, uncompressed, and Opus, FLAC, AC-3, E-AC-3 of Enhanced RTMP |
+| Subtitles | Text (`onTextData`) |
+| Times | Presentation and decoding times. The first one counts as 0, also in recordings that start in the middle of a stream |
+| Seeking | To the last key packet before a time, without an index |
+| Also | Several tracks of Enhanced RTMP. If the parameter sets of H.264 or HEVC change, the first packet after that has the new ones |
+
+If the configuration of the sound changes in the middle, what follows is another
+track.
+
+What is left out:
+
+- Encrypted tracks, which are only listed
+- Titles and other metadata, cue points, and captions other than `onTextData`
+- Joined files where the times start again: the packets are all there, but their
+  times jump, and the duration and seeking can be wrong
+- After seeking over a change of the configuration that was not read yet, the
+  packets have the ones from the start of the file, until the next change
+
+**F4V** has a similar name, but is MP4. [mp4-tracer](https://github.com/Xzpy909/mp4-tracer)
+reads it. Files that are named `.f4v` but contain FLV work here.
+
 ### Tests with real files
 
 So far everything was tested with files made by FFmpeg or by hand, and not with
-real discs, broadcasts or old AVI files. For DVDs and Video CDs, files made by
+real discs, broadcasts, old AVI files or FLV files of websites. For DVDs and Video CDs, files made by
 mplex, dvdauthor, spumux and vcdimager were tried once as well. Files of DVD
 recorders were only imitated by joining others.
 
@@ -104,6 +131,8 @@ PGS, DTS-HD, AC-3 inside TrueHD, and the languages and
 pages of DVB subtitles and teletext were only tested with small streams made by
 hand. The same goes for subtitle files in AVI, H.264 that is stored as in MP4, and
 damaged indexes. VVC, VC-1, WMV 9, MP1, DV and 3D video (MVC) were not tested at all.
+In FLV, VP6, VVC, encrypted tracks, text, several tracks, and Opus, FLAC and AC-3 were
+only tested with small streams made by hand, or not at all.
 
 ## Use
 
@@ -126,7 +155,7 @@ while let Some(packet) = reader.next_packet()? {
 `Format::detect` tells from the first 2 KB whether this library can read a file.
 
 Unlike in MP4 and Matroska, H.264 and HEVC have start codes here, and the
-parameter sets are in the packets, or for some AVI files in `Track::config`. For
+parameter sets are in the packets, or for FLV and some AVI files in `Track::config`. For
 [r264-tracer](https://github.com/Xzpy909/r264-tracer), divide them into NAL units:
 
 ```rust
@@ -136,8 +165,9 @@ for unit in r264_tracer::nal::annex_b_units(&packet.data) {
 }
 ```
 
-AAC has an ADTS header before each frame, which `AdtsReader` of
-[aac-tracer](https://github.com/Xzpy909/aac-tracer) reads.
+AAC in most formats has an ADTS header before each frame, which `AdtsReader` of
+[aac-tracer](https://github.com/Xzpy909/aac-tracer) reads. In FLV and
+some AVI files it has none, and `Track::config` has what the decoder needs.
 
 To see what is in a file:
 
@@ -149,7 +179,7 @@ cargo run --release --example packets -- clip.ts
 
 1. **MPEG-TS and M2TS** (done)
 2. **AVI and MPEG-PS** (done)
-3. **FLV and WMV:** also F4V and ASF
+3. **FLV** (done) **and WMV:** also ASF
 4. **Older web formats:** RealMedia, Ogg video
 5. **Cameras and studios:** MXF, GXF, LXF, raw DV
 6. **TV recordings:** WTV, DVR-MS, TiVo, Topfield, PVA
@@ -160,7 +190,7 @@ cargo run --release --example packets -- clip.ts
 a format is in a folder of its own, such as `src/ts` and `src/ps`. `src/frames`
 divides streams into pictures and frames of sound, and `src/pes.rs` reads PES
 packets. `src/windows.rs` has the headers and codec names of Windows, which are also
-in WMV.
+in WMV. `src/lengths.rs` converts H.264, HEVC and VVC that are stored as in MP4.
 
 ## Tests
 
@@ -170,7 +200,7 @@ what FFmpeg reads from them. `tests/structure.rs` and `tests/program_stream.rs`
 build streams by hand for what FFmpeg does not write.
 
 Larger tests run on request. This one makes 41 files with FFmpeg, with many codecs
-and layouts, and 15 AVI files, and compares every packet. It also seeks in longer
+and layouts, 15 AVI files and 11 FLV files, and compares every packet. It also seeks in longer
 files, and needs 2.5 GB for a large one:
 
 ```sh

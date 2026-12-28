@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use std::{env, fs, panic, thread};
 
-use common::{Avi, AviIndex, ProgramStream, Stream, mp2, pes, pes_with_extension};
+use common::{Avi, AviIndex, Flv, ProgramStream, Stream, mp2, pes, pes_with_extension};
 use video_container_tracer::{Codec, Error, Reader};
 
 struct Random(u64);
@@ -43,6 +43,8 @@ fn clips() -> Vec<Vec<u8>> {
         "clip.vob",
         "mpeg1.mpg",
         "clip.avi",
+        "clip.flv",
+        "flash.flv",
     ];
     let clips = names.map(|name| fs::read(format!("tests/data/{name}")).unwrap());
     clips
@@ -209,6 +211,60 @@ fn made_up_avi(random: &mut Random) -> Vec<u8> {
     avi.write(indexes[random.below(4)])
 }
 
+/// FLV with all kinds of tags.
+fn made_up_flv(random: &mut Random) -> Vec<u8> {
+    const AVC: &[u8] = &[
+        0x17, 0, 0, 0, 0, 1, 66, 0, 10, 0xff, 0xe1, 0, 2, 0x67, 1, 1, 0, 1, 0x68,
+    ];
+    const STARTS: [(u8, &[u8]); 28] = [
+        (9, AVC),
+        (9, &[0x17, 1, 0, 0, 80, 0, 0, 0, 9, 0x65]),
+        (9, &[0x27, 1, 0xff, 0xff, 0xf0, 0, 0, 0, 5, 0x41]),
+        (9, &[0x1c, 0]),
+        (9, &[0x12, 0, 0, 0x80, 0, 0x20, 0x18, 0]),
+        (9, &[0x13, 0x30, 64, 0x20, 48]),
+        (9, &[0x14, 0x21, 0x10, 0x46, 3, 4, 3, 4]),
+        (9, &[0x15, 0x21, 0, 0, 9, 0x10, 0x46, 3, 4, 3, 4]),
+        (9, b"\x90hvc1"),
+        (9, b"\x91hvc1\0\0\x50\0\0\0\x04"),
+        (9, b"\x90vvc1\xff\0\x3f\xff\x01\x02\x33\0\x40\x22\x01"),
+        (9, b"\xa3vvc1\0\0\0\x04"),
+        (9, b"\x97\x02\x01\x02\x03\x01av01"),
+        (9, b"\x96\x21av01\x01\0\0\x09"),
+        (9, b"\x91vp08\0\0\0\x9d\x01\x2a"),
+        (8, &[0xaf, 0, 0x11, 0x90]),
+        (8, &[0xaf, 1]),
+        (8, &[0x2f, 0xff, 0xfb, 0x14, 0xc0]),
+        (8, &[0x3e]),
+        (8, &[0x1f, 0x80]),
+        (8, &[0x6e]),
+        (8, &[0xbf]),
+        (8, b"\x90fLaC"),
+        (8, b"\x91fLaC\xff\xf8\x79"),
+        (8, b"\x95\x11Opus\x02\0\0\x09"),
+        (8, b"\x91ac-3\x0b\x77"),
+        (18, b"\x02\0\x0aonTextData\x03\0\x04text\x02\0\x09"),
+        (18, b"\x02\0\x0aonMetaData\x08\0\0\0\x02\0\x05width\0"),
+    ];
+    let mut flv = Flv::default();
+    // Few types in a file, so that they go together.
+    let kinds: Vec<_> = (0..=random.below(6))
+        .map(|_| random.below(STARTS.len()))
+        .collect();
+    let mut time = 0;
+    for _ in 0..=random.below(80) {
+        let (kind, start) = STARTS[kinds[random.below(kinds.len())]];
+        let encrypted = [0, 0, 0, 0, 0, 0, 0, 0x20][random.below(8)];
+        let range = [2, 256][random.below(2)];
+        let rest = (0..random.below(60)).map(|_| random.below(range) as u8);
+        let data: Vec<_> = start.iter().copied().chain(rest).collect();
+        time = [time + 40, time + 40, time + 40, 0, i32::MAX - 40, i32::MIN][random.below(6)];
+        flv.tag(kind | encrypted, time, &data);
+        time = time.min(i32::MAX - 40);
+    }
+    flv.data
+}
+
 fn damage(random: &mut Random, data: &mut Vec<u8>) {
     let end = match random.below(3) {
         0 => data.len().min(1000),
@@ -265,10 +321,11 @@ fn read_some(random: &mut Random, data: Vec<u8>) {
 
 fn round(seed: u64, clips: &[Vec<u8>]) -> Duration {
     let mut random = Random::new(seed);
-    let mut data = match random.below(4 * clips.len()) {
+    let mut data = match random.below(5 * clips.len()) {
         index if index < clips.len() => clips[index].clone(),
         index if index < 2 * clips.len() => made_up_program(&mut random),
         index if index < 3 * clips.len() => made_up_avi(&mut random),
+        index if index < 4 * clips.len() => made_up_flv(&mut random),
         _ => made_up(&mut random),
     };
     for _ in 0..random.below(8) {
