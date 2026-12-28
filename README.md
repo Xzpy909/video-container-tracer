@@ -7,13 +7,15 @@ does not decode anything itself, and it does not write files.
 It is for the formats that [mkv-tracer](https://github.com/Xzpy909/mkv-tracer) and
 [mp4-tracer](https://github.com/Xzpy909/mp4-tracer) do not read. So far these are
 the MPEG family (transport streams, program streams, Video CDs and raw video),
-AVI, FLV, ASF (WMV and WMA), RealMedia and Ogg (OGV and OGM). It is written from the
+AVI, FLV, ASF (WMV and WMA), RealMedia, Ogg (OGV and OGM), raw DV, GXF and LXF. It is written from the
 public specifications: ISO/IEC 11172-1 and 13818-1 (ITU-T H.222.0), ETSI EN 300 468, the
 AVI RIFF File Reference and the OpenDML extensions, Adobe's specification of FLV,
 Enhanced RTMP, the Advanced Systems Format Specification, the RealMedia File Format,
-RFC 3533 for Ogg, and those of the codecs. RealVideo and RealAudio have none that is
+RFC 3533 for Ogg, IEC 61834 and SMPTE ST 314 and ST 370 for DV, SMPTE ST 360 and
+RDD 14 for GXF, and those of the codecs. RealVideo and RealAudio have none that is
 public. What is needed of them here is known from FFmpeg and others who worked it out.
-OGM never had one either, so that part follows real files and those of ogmtools.
+OGM and LXF never had one either, so these parts follow real files, and those of
+ogmtools or what FFmpeg knows.
 
 ## What works
 
@@ -91,9 +93,12 @@ What is left out:
 - Presentation times of H.264, HEVC and VC-1 with B-frames. Packets that are not
   keys have only `decode_time` then, and the decoder has to put the pictures in
   order. Key packets have the time of their place in the file.
-- Sound inside DV video, menus and chapters of DivX files, and changes of the
+- Menus and chapters of DivX files, and changes of the
   palette in old files with 256 colors
 - Languages of tracks, which are only in the name if at all
+
+DV can have the sound inside its video. If there is no other sound, or if the file
+says that both are together (type 1), this sound becomes tracks of its own.
 
 If the index is missing or damaged, opening goes through the whole file.
 
@@ -194,7 +199,59 @@ What is left out:
 - In large files, a short one between two others can be missed when opening. It is
   found when reading gets there, and the times after it and the duration change then.
 
+### DV
+
+| | |
+|---|---|
+| Files | `.dv` and `.dif` without a container, as copied from a camera, also cut off, with damaged parts, or with something else between frames |
+| Video | DV, DVCAM and DVCPRO, DVCPRO 50 and DVCPRO HD, in the systems with 25, 29.97, 50 and 59.94 frames per second. The shape of the pixels tells 4:3 from 16:9 |
+| Sound | The sound inside the frames, as uncompressed stereo tracks with 48000, 44100 or 32000 Hz |
+| Times | From the place in the file, because all frames have the same size |
+| Seeking | To any frame |
+
+The packets with video are whole frames, so they have the sound too. Decoders ignore
+it. Sound with 12 bits comes out with 16. Many cameras leave space for a second
+track with sound, which is only listed if it is not silent. If the sample rate
+changes in the middle, what follows is another track.
+
+What is left out:
+
+- The dates of the recording, time codes, and where a new scene starts
+- Hiding errors of the tape. Samples that the camera marked as wrong are silent.
+- A file that changes between systems: the times are only right for the first one
+- Sound of DVCPRO HD with 720 lines was only compared with the specification,
+  because FFmpeg reads it differently
+
+### GXF and LXF
+
+| | |
+|---|---|
+| Files | `.gxf` and `.lxf` of servers for television, also cut off or with damaged parts |
+| Video | GXF: MPEG-1, MPEG-2, DV, H.264, Motion JPEG. LXF: MPEG-1, MPEG-2, DV, Motion JPEG |
+| Sound | Uncompressed, with 16 to 32 bits. In GXF each channel is a track. In LXF one track has all of them |
+| Times | Also with B-frames. The first picture or sample counts as 0 |
+| Seeking | To the last key picture before a time, without an index |
+
+Sound with 20 bits comes out with 24.
+
+What is left out:
+
+- Titles, marks and time codes. Tracks with time codes are of the kind `Other`.
+- AC-3 in GXF, which is divided between two tracks, and DNxHD. These tracks are only
+  listed, with the contents as they are. The same goes for pictures without
+  compression in LXF.
+- Motion JPEG of old GXF servers has a header that common decoders do not know. Its
+  tracks have the codec `Other`.
+- Sound inside of DV in these files, because it is in tracks of its own as well
+
 ### Tests with real files
+
+DV was tried with 16 public files, GXF with 6 and LXF with 11, and AVI with the 14
+that have DV. Large ones were cut off after 40 MB. Pictures and sound are the same as in
+FFmpeg, except for zeros after the end of a picture, and seeking finds the right places.
+In damaged files, this library finds more. No real files with DVCPRO HD, or with H.264
+in GXF, were found.
+
 
 RealMedia was tried with 259 public files from the web, with all codecs
 above. 78 of these were only the first 6 MB of larger ones. 3.9 million packets have the
@@ -217,14 +274,14 @@ places. No real files with Dirac or Kate were found: Kate was tested with one of
 and Dirac and the Skeleton's languages with files made by hand.
 
 The other formats were so far only tested with files made by FFmpeg or by hand, and not
-with real discs, broadcasts, old AVI files or FLV files of websites. For DVDs and Video CDs, files made by
+with real discs, broadcasts, old AVI files without DV or FLV files of websites. For DVDs and Video CDs, files made by
 mplex, dvdauthor, spumux and vcdimager were tried once as well. Files of DVD
 recorders were only imitated by joining others.
 
 PGS, DTS-HD, AC-3 inside TrueHD, and the languages and
 pages of DVB subtitles and teletext were only tested with small streams made by
 hand. The same goes for subtitle files in AVI, H.264 that is stored as in MP4, and
-damaged indexes. VVC, VC-1 and WMV 9 outside of ASF, MP1, DV and 3D video (MVC) were not tested at all.
+damaged indexes. VVC, VC-1 and WMV 9 outside of ASF, MP1 and 3D video (MVC) were not tested at all.
 In FLV, VP6, VVC, encrypted tracks, text, several tracks, and Opus, FLAC and AC-3 were
 only tested with small streams made by hand, or not at all.
 
@@ -276,7 +333,7 @@ cargo run --release --example packets -- clip.ts
 2. **AVI and MPEG-PS** (done)
 3. **FLV and WMV** (done)
 4. **Older web formats:** RealMedia and Ogg video (done)
-5. **Cameras and studios:** MXF, GXF, LXF, raw DV
+5. **Cameras and studios:** GXF, LXF, raw DV (done), MXF
 6. **TV recordings:** WTV, DVR-MS (an extension of ASF), TiVo, Topfield, PVA
 7. **Raw video:** NUT, Y4M
 8. **Games and history:** Bink, Smacker, CRI, PSP, NSV, VIVO, FLIC, Amiga ANIM
@@ -285,19 +342,21 @@ cargo run --release --example packets -- clip.ts
 a format is in a folder of its own, such as `src/ts` and `src/ps`. `src/frames`
 divides streams into pictures and frames of sound, and `src/pes.rs` reads PES
 packets. `src/windows.rs` has the headers and codec names of Windows, which are also
-in WMV. `src/lengths.rs` converts H.264, HEVC and VVC that are stored as in MP4.
+in WMV. `src/dv` reads frames of DV and the sound in them, also for AVI, and
+`src/server` reads both GXF and LXF. `src/lengths.rs` converts H.264, HEVC and VVC that are stored as in MP4.
 
 ## Tests
 
 `cargo test` needs nothing but Rust. The clips in `tests/data` were made with
 `tests/data/generate.sh` from synthetic pictures and sound, and are compared with
 what FFmpeg reads from them. `tests/structure.rs` and `tests/program_stream.rs`
-build streams by hand for what FFmpeg does not write. One clip, `clip.ogm`, comes from
+build streams by hand for what FFmpeg does not write, and so do `tests/dv.rs` and
+`tests/server.rs`. One clip, `clip.ogm`, comes from
 ogmtools.
 
 Larger tests run on request. This one makes 41 files with FFmpeg, with many codecs
-and layouts, 15 AVI files, 11 FLV files, 9 ASF files, 4 RealMedia files
-and 6 Ogg files, and compares every packet. It also seeks in longer files, and needs
+and layouts, 15 AVI files, 11 FLV files, 9 ASF files, 4 RealMedia files,
+6 Ogg files, 4 DV files and 3 GXF files, and compares every packet. It also seeks in longer files, and needs
 2.5 GB for a large one:
 
 ```sh

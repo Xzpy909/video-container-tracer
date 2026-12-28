@@ -124,7 +124,8 @@ pub enum Codec {
     /// Dirac, also known as VC-2. The [configuration](Track::config) is the first
     /// sequence header.
     Dirac,
-    /// DV. The packets can contain sound too.
+    /// DV. The packets can contain sound too. In files without a container and in
+    /// some AVI files, this is also in tracks of its own.
     Dv,
     /// Uncompressed pictures. [`Track::windows_format`] has the details.
     Uncompressed,
@@ -350,6 +351,8 @@ impl Track {
     ///
     /// For FLV it is 8 for sound, 9 for video and 18 for text. If the track has a
     /// number other than 0, that follows it, such as `0x801`.
+    ///
+    /// For sound inside DV it is the same as that of the video.
     pub fn id(&self) -> u32 {
         self.id
     }
@@ -371,7 +374,7 @@ impl Track {
 
     /// The number that stands for the codec in the program map of MPEG-TS, or in
     /// each tag of FLV if there is no [`Track::fourcc`].
-    /// Otherwise 0.
+    /// In GXF and LXF it is the number of the type of media. Otherwise 0.
     pub fn stream_type(&self) -> u8 {
         self.stream_type
     }

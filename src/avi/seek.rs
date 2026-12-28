@@ -15,6 +15,19 @@ impl<R: Read + Seek> Demuxer<R> {
             return Ok(());
         };
         let mut time = time;
+        // The sound in DV follows its video.
+        let lead = match (&self.streams[lead].contents, &self.dv) {
+            (Contents::InVideo, Some((video, _))) => {
+                // A frame that is cut off has none.
+                let stream = &self.streams[*video];
+                let is_whole = |entry: &super::Entry| entry.size > 0 && !entry.is_cut;
+                if let Some(last) = stream.entries.iter().rposition(is_whole) {
+                    time = time.min(stream.clock.time(stream.entries[last].units, 0));
+                }
+                *video
+            }
+            _ => lead,
+        };
         let mut start = None;
         if self.tracks[lead].kind() == TrackKind::Video {
             let (entry, key_time) = self.find_key(lead, time)?;

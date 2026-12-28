@@ -14,6 +14,7 @@ pub(crate) mod video;
 use std::collections::VecDeque;
 use std::io::{Read, Seek};
 
+use crate::dv::{Sound, SoundTracks, System, sound_packet, sounds};
 use crate::frames::{Framer, Mark, reduced};
 use crate::lengths::Lengths;
 use crate::source::Source;
@@ -47,6 +48,10 @@ pub(crate) struct Demuxer<R> {
     /// The time of the last chunk that was read.
     now: i64,
     duration: Option<i64>,
+    /// The track with DV that also has the sound, and the tracks of that.
+    dv: Option<(usize, SoundTracks)>,
+    /// Whether tracks that appear later are selected.
+    selects_all: bool,
 }
 
 struct Stream {
@@ -76,6 +81,8 @@ enum Contents {
     Xsub,
     /// A subtitle file starts at a place in the chunk.
     File(usize),
+    /// Sound in the chunks of a track with DV.
+    InVideo,
 }
 
 /// Converts the units of a stream to nanoseconds.
@@ -106,6 +113,13 @@ impl Clock {
         let clock = Clock { start: 0, ..*self };
         clock.time(units, 0)
     }
+}
+
+/// The sound in a frame of DV.
+fn dv_sounds(data: &[u8]) -> Vec<Sound> {
+    let system = System::find(data, None);
+    let system = system.filter(|system| data.len() >= system.size());
+    system.map_or(Vec::new(), |system| sounds(data, &system))
 }
 
 /// Finds out how the time goes on in a stream.
@@ -214,13 +228,75 @@ impl<R: Read + Seek> Demuxer<R> {
             packets: VecDeque::new(),
             now: i64::MIN,
             duration: None,
+            dv: None,
+            selects_all: true,
         };
+        let has_sound = headers.streams.iter().any(|stream| &stream.kind == b"auds");
+        let is_together = |stream: &header::Stream| &stream.kind == b"iavs" || !has_sound;
+        let together: Vec<bool> = headers.streams.iter().map(is_together).collect();
         for (header, entries) in headers.streams.into_iter().zip(index.entries) {
             let time = headers.picture_time;
             demuxer.add_stream(header, time, entries, index.has_flags)?;
         }
         demuxer.duration = demuxer.find_duration();
+        let tracks = demuxer.tracks.iter().zip(together);
+        let dv = tracks.map(|(track, is_together)| is_together && track.codec == Codec::Dv);
+        if let Some(track) = dv.into_iter().position(|is_dv| is_dv) {
+            demuxer.dv = Some((track, SoundTracks::default()));
+            demuxer.find_dv_sound(track)?;
+        }
         Ok(demuxer)
+    }
+
+    /// Looks for sound in some frames of DV from all over the file.
+    fn find_dv_sound(&mut self, track: usize) -> Result<()> {
+        const SAMPLES: usize = 24;
+        let entries = &self.streams[track].entries;
+        let filled: Vec<Entry> = entries
+            .iter()
+            .filter(|entry| entry.size > 0)
+            .copied()
+            .collect();
+        let count = SAMPLES.min(filled.len());
+        for number in 0..count {
+            let data = self.contents_of(track, &filled[number * filled.len() / count])?;
+            for sound in dv_sounds(&data) {
+                self.dv_track(&sound);
+            }
+        }
+        Ok(())
+    }
+
+    /// The track that sound in DV belongs to, which may be new.
+    fn dv_track(&mut self, sound: &Sound) -> Option<usize> {
+        let (video, sounds) = self.dv.as_mut()?;
+        let track = sounds.find(sound, &mut self.tracks)?;
+        if track == self.streams.len() {
+            self.tracks[track].id = *video as u32;
+            self.streams.push(Stream {
+                entries: Vec::new(),
+                has_keys: false,
+                next: 0,
+                clock: self.streams[*video].clock,
+                contents: Contents::InVideo,
+                is_selected: self.selects_all,
+                waits_for_key: false,
+                until: None,
+                peeked: None,
+            });
+        }
+        Some(track)
+    }
+
+    /// Whether the chunks of a track are needed, for itself or for the sound in it.
+    fn is_needed(&self, track: usize) -> bool {
+        let is_dv = self.dv.as_ref().is_some_and(|dv| dv.0 == track);
+        let mut streams = self.streams.iter();
+        self.streams[track].is_selected
+            || is_dv
+                && streams.any(|stream| {
+                    stream.is_selected && matches!(stream.contents, Contents::InVideo)
+                })
     }
 
     fn add_stream(
@@ -276,6 +352,10 @@ impl<R: Read + Seek> Demuxer<R> {
                             data = lengths.convert(data);
                         }
                         video.look(&data);
+                        let is_dv = track.codec == Codec::Dv;
+                        if let Some(system) = System::find(&data, None).filter(|_| is_dv) {
+                            track.video = Some(system.info(&data));
+                        }
                     }
                     let aspect = video.info().and_then(|info| info.pixel_aspect);
                     if let (Some(info), Some(_)) = (&mut track.video, aspect) {
@@ -338,7 +418,9 @@ impl<R: Read + Seek> Demuxer<R> {
 
     fn add_video(&self, header: &header::Stream, track: &mut Track) {
         track.other_kind = Some(TrackKind::Video);
-        let Some(bitmap) = Bitmap::parse(&header.format) else {
+        // DV with sound has details of both instead.
+        let bitmap = Bitmap::parse(&header.format).filter(|_| &header.kind != b"iavs");
+        let Some(bitmap) = bitmap else {
             track.codec = video_codec(header.handler);
             track.fourcc = Some(header.handler);
             return;
@@ -388,11 +470,14 @@ impl<R: Read + Seek> Demuxer<R> {
     }
 
     pub fn select(&mut self, tracks: &[usize]) {
-        for track in 0..self.streams.len() {
-            let is_selected = tracks.contains(&track);
-            let was_selected = self.streams[track].is_selected;
-            self.streams[track].is_selected = is_selected;
-            if is_selected && !was_selected {
+        self.selects_all = false;
+        let count = self.streams.len();
+        let was_needed: Vec<bool> = (0..count).map(|track| self.is_needed(track)).collect();
+        for (track, stream) in self.streams.iter_mut().enumerate() {
+            stream.is_selected = tracks.contains(&track);
+        }
+        for (track, was_needed) in was_needed.into_iter().enumerate() {
+            if self.is_needed(track) && !was_needed {
                 self.start_near(track);
             }
         }
@@ -407,6 +492,10 @@ impl<R: Read + Seek> Demuxer<R> {
                 break;
             };
             self.read_entry(track)?;
+            // The sound in DV is also read without its video.
+            let streams = &self.streams;
+            self.packets
+                .retain(|packet| streams[packet.track].is_selected);
         }
         Ok(self.packets.pop_front())
     }
@@ -420,7 +509,7 @@ impl<R: Read + Seek> Demuxer<R> {
             let Some(entry) = stream.entries.get(stream.next) else {
                 continue;
             };
-            if !stream.is_selected {
+            if !self.is_needed(track) {
                 continue;
             }
             // It may be at the end of the file, but is needed from the start.
@@ -488,6 +577,8 @@ impl<R: Read + Seek> Demuxer<R> {
         // Counts even if it fails, so that reading can go on.
         self.streams[track].next += 1;
         let data = self.contents_of(track, &entry)?;
+        let is_dv = self.dv.as_ref().is_some_and(|dv| dv.0 == track);
+        let in_video = if is_dv { dv_sounds(&data) } else { Vec::new() };
         let stream = &mut self.streams[track];
         let mut found = Vec::new();
         let clock = stream.clock;
@@ -547,6 +638,7 @@ impl<R: Read + Seek> Demuxer<R> {
                 packet.duration = duration.filter(|&duration| duration > 0);
                 found.push(packet);
             }
+            Contents::InVideo => {}
             Contents::File(start) => {
                 packet.time = Some(0);
                 packet.data.drain(..packet.data.len().min(*start));
@@ -582,6 +674,12 @@ impl<R: Read + Seek> Demuxer<R> {
                     offset: frame.offset,
                     data: frame.data,
                 });
+            }
+        }
+        for sound in in_video {
+            if let (Some(track), Some(video)) = (self.dv_track(&sound), found.first()) {
+                let packet = sound_packet(sound, track, video);
+                found.push(packet);
             }
         }
         for packet in found {
