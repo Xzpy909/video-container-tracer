@@ -7,7 +7,6 @@
 //! them.
 
 mod header;
-mod language;
 mod packet;
 mod seek;
 mod video;

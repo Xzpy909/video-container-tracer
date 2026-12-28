@@ -39,3 +39,17 @@ make flash.flv -c:v flv1 -b:v 60k -g 12 -c:a libmp3lame -ar 22050 -ac 1 -b:a 32k
 make clip.wmv -c:v wmv2 -b:v 60k -g 12 -c:a wmav2 -ac 1 -b:a 32k
 # RealVideo G2 and AC-3.
 make clip.rm -c:v rv20 -b:v 60k -g 12 -c:a ac3 -ac 1 -b:a 32k
+# Ogg with Theora and Vorbis, and with VP8 and Opus.
+make clip.ogv -c:v libtheora -b:v 60k -g 12 -c:a libvorbis -ac 1 -q:a 0
+make vp8.ogv -c:v libvpx -b:v 60k -g 12 -c:a libopus -ac 1 -b:a 16k
+# OGM with Xvid, MP3 and text, which needs ogmmerge of ogmtools.
+ffmpeg -v error -y -f lavfi -i testsrc2=size=64x48:rate=25:duration=2 \
+    -f lavfi -i sine=frequency=440:sample_rate=48000:duration=2 -fflags +bitexact \
+    -flags:v +bitexact -c:v mpeg4 -vtag XVID -b:v 60k -g 12 \
+    -c:a libmp3lame -ac 1 -b:a 32k part.avi
+printf '1\n00:00:00,250 --> 00:00:00,900\nMoonforge\n\n2\n00:00:01,200 --> 00:00:01,750\n<i>Whiplash</i>\nCalypso\n\n' >part.srt
+ogmmerge -o clip.ogm part.avi -c LANGUAGE=English part.srt >/dev/null
+rm part.avi part.srt
+ffprobe -v error -show_data_hash crc32 -of compact=p=0:nk=1 -show_entries \
+    packet=stream_index,pts,dts,size,flags,data_hash clip.ogm |
+    sed 's/CRC32://; s/|/ /g; s/ *$//' >clip.ogm.packets

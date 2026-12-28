@@ -1,6 +1,6 @@
 //! The header of ASF: what the streams are, and what is said about them.
 
-use super::language;
+use crate::language;
 use crate::windows::{u16_at, u32_at};
 use crate::{Error, Result};
 

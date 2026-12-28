@@ -23,7 +23,7 @@ enum Order {
 /// More B-frames in a row than this only come from damage.
 const MAX_BIDIRECTIONAL: usize = 32;
 
-pub(super) struct Video {
+pub(crate) struct Video {
     codec: Codec,
     order: Order,
     pictures: Option<Pictures>,

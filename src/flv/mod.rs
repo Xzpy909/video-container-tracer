@@ -5,7 +5,7 @@
 //! is only known from its tags, because the header is often wrong.
 
 mod body;
-mod codecs;
+pub(crate) mod codecs;
 mod script;
 mod seek;
 mod tags;

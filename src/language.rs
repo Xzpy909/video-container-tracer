@@ -1,4 +1,5 @@
-//! The names of languages. ASF has them as on the web, such as `en-us`.
+//! The names of languages. ASF has them as on the web, such as `en-us`, and OGM often
+//! in English.
 
 /// The codes of ISO 639-1 with two letters, each followed by that of ISO 639-2.
 const CODES: &str = "\
@@ -18,7 +19,7 @@ const CODES: &str = "\
     zazha zhchi zuzul";
 
 /// The code of ISO 639-2 for a language, such as `eng`.
-pub(super) fn code(name: &str) -> Option<String> {
+pub(crate) fn code(name: &str) -> Option<String> {
     let language = name.split(['-', '_']).next()?.to_ascii_lowercase();
     if !language.bytes().all(|letter| letter.is_ascii_lowercase()) {
         return None;
@@ -34,6 +35,37 @@ pub(super) fn code(name: &str) -> Option<String> {
     }
 }
 
+/// English names, each followed by the code of ISO 639-2.
+const NAMES: &str = "\
+    albanian alb arabic ara basque baq bosnian bos bulgarian bul catalan cat chinese chi \
+    croatian hrv czech cze danish dan dutch dut english eng estonian est finnish fin \
+    french fre galician glg german ger greek gre hebrew heb hindi hin hungarian hun \
+    icelandic ice indonesian ind irish gle italian ita japanese jpn korean kor latin lat \
+    latvian lav lithuanian lit macedonian mac malay may norwegian nor persian per \
+    polish pol portuguese por romanian rum russian rus serbian srp slovak slo \
+    slovenian slv spanish spa swedish swe tamil tam telugu tel thai tha turkish tur \
+    ukrainian ukr urdu urd vietnamese vie welsh wel";
+
+/// The code of ISO 639-2 for a language that is written in some way, such as
+/// `English`, `English [eng]` or `en-us`.
+pub(crate) fn find(text: &str) -> Option<String> {
+    let text = text.trim();
+    let inside = text
+        .split_once('[')
+        .and_then(|(_, rest)| rest.split_once(']'));
+    if let Some(code) = inside.and_then(|(name, _)| code(name.trim())) {
+        return Some(code);
+    }
+    let name = text.split([' ', '[', '(']).next()?.to_ascii_lowercase();
+    let mut names = NAMES.split(' ');
+    while let (Some(known), Some(code)) = (names.next(), names.next()) {
+        if known == name {
+            return Some(code.to_owned());
+        }
+    }
+    code(text)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -46,5 +78,15 @@ mod tests {
         assert_eq!(code("fil-PH").as_deref(), Some("fil"));
         assert_eq!(code("xx"), None);
         assert_eq!(code(""), None);
+    }
+
+    #[test]
+    fn names() {
+        assert_eq!(find("English").as_deref(), Some("eng"));
+        assert_eq!(find("Portuguese (Brazil)").as_deref(), Some("por"));
+        assert_eq!(find("Deutsch [ger]").as_deref(), Some("ger"));
+        assert_eq!(find("pt_BR").as_deref(), Some("por"));
+        assert_eq!(find("Moonforge"), None);
+        assert_eq!(NAMES.split(' ').count() % 2, 0);
     }
 }

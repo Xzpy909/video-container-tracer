@@ -5,3 +5,6 @@
 *.vob binary
 *.mpg binary
 *.wmv binary
+*.flv binary
+*.ogv binary
+*.ogm binary
