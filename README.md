@@ -8,20 +8,21 @@ It is for the formats that [mkv-tracer](https://github.com/Xzpy909/mkv-tracer) a
 [mp4-tracer](https://github.com/Xzpy909/mp4-tracer) do not read. So far these are
 the MPEG family (transport streams, program streams, Video CDs and raw video),
 AVI, FLV, ASF (WMV and WMA), RealMedia, Ogg (OGV and OGM), raw DV, GXF, LXF,
-MXF, and recordings of Windows Media Center (WTV and DVR-MS), TiVo, Topfield and PVA,
+MXF, recordings of Windows Media Center (WTV and DVR-MS), TiVo, Topfield and PVA,
 animations of games and early computers (Bink, Smacker, FLIC and Amiga ANIM), other videos
-of games (PMF of the PSP and USM of CRI), and early web video (NSV and VIVO).
+of games (PMF of the PSP and USM of CRI), early web video (NSV and VIVO), and NUT and Y4M
+of FFmpeg and other free programs.
 It is written from the public specifications: ISO/IEC 11172-1 and 13818-1
 (ITU-T H.222.0), ETSI EN 300 468, the
 AVI RIFF File Reference and the OpenDML extensions, Adobe's specification of FLV,
 Enhanced RTMP, the Advanced Systems Format Specification, the RealMedia File Format,
 RFC 3533 for Ogg, IEC 61834 and SMPTE ST 314 and ST 370 for DV, SMPTE ST 360 and
-RDD 14 for GXF, SMPTE ST 377-1 and those that go with it for MXF, and those of the
-codecs. RealVideo and RealAudio have none that is
+RDD 14 for GXF, SMPTE ST 377-1 and those that go with it for MXF, the NUT Open Container
+Format, and those of the codecs. RealVideo and RealAudio have none that is
 public. What is needed of them here is known from FFmpeg and others who worked it out.
 OGM and LXF never had one either, so these parts follow real files, and those of
 ogmtools or what FFmpeg knows. The same goes for TiVo, PVA, WTV, Bink, Smacker, PMF,
-USM, NSV and VIVO, and for what DVR-MS adds to ASF.
+USM, NSV, VIVO and Y4M, and for what DVR-MS adds to ASF and FFmpeg to NUT.
 
 ## What works
 
@@ -468,6 +469,48 @@ What is left out:
 
 - Titles and authors
 
+### NUT
+
+| | |
+|---|---|
+| Files | `.nut` of FFmpeg and MPlayer, in versions 3 and 4, also without syncpoints (for pipes), without an index, cut off, or with damaged parts |
+| Video | H.264, HEVC, AV1, VP8, VP9, MPEG-1, MPEG-2, MPEG-4 Part 2, Theora, FFV1, Motion JPEG, JPEG 2000, uncompressed, and others by their four letters |
+| Sound | AAC, MP2, MP3, AC-3, E-AC-3, DTS, Opus, Vorbis, FLAC, A-law, uncompressed, and others by their number or four letters |
+| Subtitles | SSA and ASS, text, DVB subtitles |
+| Times | Of every packet, from the first picture or sound on |
+| Seeking | To the last key packet before a time, without the index |
+| Also | Languages and names of tracks, the shape of the pixels, and which samples at the start and end are not for listening |
+
+If a file has no syncpoints, opening goes through the whole file.
+
+What is left out:
+
+- Files of drafts from before version 3
+- `decode_time`, because the files do not have it. The packets are in the order of
+  decoding.
+- Titles and other metadata, and chapters
+- When a subtitle ends
+- Palettes and new configurations that FFmpeg can store next to a frame
+- The size of blocks of WMA and ADPCM, which NUT does not have. Decoders of these need it.
+
+### Y4M
+
+| | |
+|---|---|
+| Files | `.y4m`, also cut off, with damaged parts, or with parameters for single pictures |
+| Video | Uncompressed, in all layouts that FFmpeg writes: 4:2:0, 4:1:1, 4:2:2, 4:4:4 also with transparency, and gray, with 8 to 16 bits |
+| Times | From the number of the picture and the rate in the header. Without a rate, it is 25 pictures per second |
+| Seeking | To any picture |
+
+`Track::fourcc` tells the layout, and `Track::config` is the first line of the file, with
+all details. If the pictures are not at equal distances, opening goes through the whole file.
+
+What is left out:
+
+- The parameters of single pictures, such as which field comes first
+- If another file with another size or layout follows in the same file, only the first
+  one is read correctly
+
 ### Tests with real files
 
 PMF was tried with 8 public files, USM with 2, NSV with 33 and VIVO with 56. Pictures and
@@ -479,6 +522,13 @@ for some pictures. The times here fit the durations that the files tell. Seeking
 right places. No USM with subtitles, H.264, VP9, HCA or encryption was found, so
 these were only tested with files made by hand, and with encrypted copies of the two real
 ones.
+
+NUT was tried with 5 public files and Y4M with 3. No others were found. In two NUT files and
+two Y4M files, the contents and times of all 5,200 packets are the same as in FFmpeg, and
+seeking finds the right places. FFmpeg does not finish reading a third NUT file, so its
+only picture was not compared, and the third Y4M file has only the start of a picture. The
+last two NUT files are drafts, which are not supported. The other codecs and layouts were
+compared with files made by FFmpeg, and damaged parts were tested with files made by hand.
 
 Bink was tried with 44 public files, Smacker with 8, FLIC with 21, and ANIM with 53, of
 which 15 have sound. The packets are the same as in FFmpeg, except where that stops early or
@@ -608,7 +658,7 @@ cargo run --release --example packets -- clip.ts
 4. **Older web formats:** RealMedia and Ogg video (done)
 5. **Cameras and studios:** MXF, GXF, LXF, raw DV (done)
 6. **TV recordings:** WTV, DVR-MS, TiVo, Topfield, PVA (done)
-7. **Raw video:** NUT, Y4M
+7. **Raw video:** NUT, Y4M (done)
 8. **Games and history:** Bink, Smacker, FLIC, Amiga ANIM, CRI, PSP, NSV, VIVO (done)
 
 `Reader`, `Track` and `Packet` are the same for all formats. What is special about
@@ -618,6 +668,7 @@ packets. `src/windows.rs` has the headers and codec names of Windows, which are 
 in WMV. `src/dv` reads frames of DV and the sound in them, also for AVI, and
 `src/server` reads both GXF and LXF, and `src/media_center` both WTV and DVR-MS.
 `src/animation` reads Bink, Smacker, FLIC and ANIM, and `src/flow` USM, NSV and VIVO.
+`src/nut` and `src/y4m.rs` share nothing with the others but the names of codecs.
 `src/pva.rs` and `src/tivo` only find the packets of their formats, and `src/ps` does the
 rest, also for PMF. `src/lengths.rs` converts H.264, HEVC and VVC that are stored as in MP4.
 
@@ -628,14 +679,15 @@ rest, also for PMF. `src/lengths.rs` converts H.264, HEVC and VVC that are store
 what FFmpeg reads from them. `tests/structure.rs` and `tests/program_stream.rs`
 build streams by hand for what FFmpeg does not write, and so do `tests/dv.rs`,
 `tests/server.rs`, `tests/mxf.rs`, `tests/recorders.rs`, `tests/media_center.rs`,
-`tests/animation.rs`, `tests/consoles.rs` and `tests/early_web.rs`. One
+`tests/animation.rs`, `tests/nut.rs`, `tests/y4m.rs`, `tests/consoles.rs` and
+`tests/early_web.rs`. One
 clip, `clip.ogm`, comes from
 ogmtools.
 
 Larger tests run on request. This one makes 41 files with FFmpeg, with many codecs
 and layouts, 15 AVI files, 11 FLV files, 9 ASF files, 4 RealMedia files,
-6 Ogg files, 4 DV files, 3 GXF files
-11 MXF files and 4 WTV files, and compares every packet. It also seeks in longer files, and needs
+6 Ogg files, 4 DV files, 3 GXF files,
+11 MXF files, 4 WTV files, 12 NUT files and 13 Y4M files, and compares every packet. It also seeks in longer files, and needs
 2.5 GB for a large one:
 
 ```sh
