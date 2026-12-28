@@ -89,6 +89,7 @@ impl Parser {
                     frame: slice.frame_number,
                 })
             }),
+            display: None,
         }
     }
 

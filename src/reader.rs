@@ -1,7 +1,8 @@
 use std::io::{Read, Seek};
 
-use crate::ts::{Demuxer, layout::Layout};
-use crate::{Result, Track};
+use crate::source::Source;
+use crate::ts::layout::Layout;
+use crate::{Result, Track, ps, raw, ts};
 
 /// The formats that this crate reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -13,6 +14,12 @@ pub enum Format {
     /// An MPEG transport stream with a time before each packet, as on Blu-ray
     /// discs and from AVCHD cameras.
     M2ts,
+    /// An MPEG program stream, as on DVDs and from DVD recorders.
+    MpegPs,
+    /// An MPEG program stream in the sectors of a Video CD or Super Video CD.
+    VideoCd,
+    /// MPEG-1 or MPEG-2 video without a container.
+    MpegVideo,
 }
 
 impl Format {
@@ -20,7 +27,10 @@ impl Format {
     /// all of a smaller file, and more if there may be something else before the
     /// contents.
     pub fn detect(start: &[u8]) -> Option<Format> {
-        Layout::detect(start).map(|layout| layout.format())
+        let layout = Layout::detect(start);
+        let format = layout.map(|layout| layout.format());
+        let format = format.or_else(|| ps::detect(start));
+        format.or_else(|| raw::detect(start).then_some(Format::MpegVideo))
     }
 }
 
@@ -31,6 +41,24 @@ impl Format {
 pub struct Reader<R> {
     format: Format,
     demuxer: Demuxer<R>,
+}
+
+/// What reads each format.
+enum Demuxer<R> {
+    Ts(Box<ts::Demuxer<R>>),
+    Ps(Box<ps::Demuxer<R>>),
+    Raw(Box<raw::Demuxer<R>>),
+}
+
+/// Calls a method of any of them.
+macro_rules! with {
+    ($demuxer:expr, $inner:ident => $call:expr) => {
+        match $demuxer {
+            Demuxer::Ts($inner) => $call,
+            Demuxer::Ps($inner) => $call,
+            Demuxer::Raw($inner) => $call,
+        }
+    };
 }
 
 /// A picture, a frame of sound, a subtitle or something else.
@@ -77,11 +105,27 @@ pub struct Program {
 
 impl<R: Read + Seek> Reader<R> {
     /// Opens a file and finds its tracks. For that it reads up to 8 MB at the
-    /// start, and up to as much at the end to find out how long it is.
+    /// start, and up to as much at the end to find out how long it is. In a
+    /// program stream, it also looks at places in between, because the times can
+    /// start again there.
     pub fn open(reader: R) -> Result<Reader<R>> {
-        let demuxer = Demuxer::open(reader)?;
+        // Where the first packet of each format can be.
+        const START: usize = 128 << 10;
+        let mut source = Source::new(reader)?;
+        let mut start = vec![0; START];
+        let count = source.read_at(0, &mut start)?;
+        let demuxer = match Format::detect(&start[..count]) {
+            Some(format @ (Format::MpegPs | Format::VideoCd)) => {
+                Demuxer::Ps(Box::new(ps::Demuxer::open(source, format)?))
+            }
+            Some(Format::MpegVideo) => Demuxer::Raw(Box::new(raw::Demuxer::open(source)?)),
+            // This also tells why it cannot be read.
+            Some(Format::MpegTs | Format::M2ts) | None => {
+                Demuxer::Ts(Box::new(ts::Demuxer::open(source)?))
+            }
+        };
         Ok(Reader {
-            format: demuxer.format(),
+            format: with!(&demuxer, demuxer => demuxer.format()),
             demuxer,
         })
     }
@@ -93,20 +137,21 @@ impl<R: Read + Seek> Reader<R> {
 
     /// All tracks. Other methods take an index in this list.
     ///
-    /// In recordings of broadcasts, tracks can appear in the middle. They are
+    /// In recordings of broadcasts and on DVDs, tracks can appear in the middle. They are
     /// added to the end when [`Reader::next_packet`] gets there.
     pub fn tracks(&self) -> &[Track] {
-        self.demuxer.tracks()
+        with!(&self.demuxer, demuxer => demuxer.tracks())
     }
 
     /// The programs that the tracks belong to.
     pub fn programs(&self) -> &[Program] {
-        self.demuxer.programs()
+        with!(&self.demuxer, demuxer => demuxer.programs())
     }
 
-    /// How long the file plays, if that could be found out.
+    /// How long the file plays, if that could be found out. This is an estimate
+    /// for large files with video without a container.
     pub fn duration(&self) -> Option<i64> {
-        self.demuxer.duration()
+        with!(&self.demuxer, demuxer => demuxer.duration())
     }
 
     /// Chooses the tracks for [`Reader::next_packet`] from here on. Without
@@ -115,7 +160,7 @@ impl<R: Read + Seek> Reader<R> {
     /// Choosing a track in the middle of the file may not start with a key
     /// packet, unless there is a [`Reader::seek`] afterwards.
     pub fn select(&mut self, tracks: &[usize]) {
-        self.demuxer.select(tracks);
+        with!(&mut self.demuxer, demuxer => demuxer.select(tracks))
     }
 
     /// Reads the next packet of the selected tracks, or `None` at the end. Each
@@ -124,7 +169,7 @@ impl<R: Read + Seek> Reader<R> {
     /// Damaged parts are skipped, and packets that lack something because of it
     /// are [marked](Packet::is_damaged). So the only error is [`Error::Io`](crate::Error::Io).
     pub fn next_packet(&mut self) -> Result<Option<Packet>> {
-        self.demuxer.next_packet()
+        with!(&mut self.demuxer, demuxer => demuxer.next_packet())
     }
 
     /// Goes to the last place at or before a time where decoding can start. This
@@ -137,7 +182,7 @@ impl<R: Read + Seek> Reader<R> {
     ///
     /// Reset the decoders after this. If it fails, seek again before reading on.
     pub fn seek(&mut self, time: i64) -> Result<()> {
-        self.demuxer.seek(time)
+        with!(&mut self.demuxer, demuxer => demuxer.seek(time))
     }
 }
 

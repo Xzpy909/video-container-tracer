@@ -6,10 +6,13 @@ does not decode anything itself, and it does not write files.
 
 It is for the formats that [mkv-tracer](https://github.com/Xzpy909/mkv-tracer) and
 [mp4-tracer](https://github.com/Xzpy909/mp4-tracer) do not read. So far these are
-MPEG transport streams. It is written from the public specifications: ISO/IEC
-13818-1 (ITU-T H.222.0), ETSI EN 300 468, and those of the codecs.
+the MPEG family: transport streams, program streams, Video CDs and raw video. It is
+written from the public specifications: ISO/IEC 11172-1 and 13818-1 (ITU-T H.222.0),
+ETSI EN 300 468, and those of the codecs.
 
 ## What works
+
+### MPEG-TS and M2TS
 
 | | |
 |---|---|
@@ -38,8 +41,38 @@ What is left out:
   their times jump, and the duration and seeking can be wrong
 - Times after more than 23 hours
 
+### MPEG-PS, DVD, Video CD and raw MPEG video
+
+| | |
+|---|---|
+| Files | MPEG-PS of MPEG-1 and MPEG-2 (`.mpg`, `.vob`), DVD recorders (`.vro`), Video CD and Super Video CD with or without the sectors of the CD (`.dat`, `.mpg`), MPEG-1 and MPEG-2 video without a container (`.m2v`, `.m1v`) |
+| Video | MPEG-1, MPEG-2, H.264, HEVC, MPEG-4 Part 2, VC-1 |
+| Sound | MP1, MP2, MP3, AAC, AC-3, DTS, uncompressed audio of DVDs |
+| Subtitles | DVD, Super Video CD (OGT), China Video Disc (CVD), teletext, DVB subtitles. The parts of a subtitle are joined |
+| Times | Of every MPEG-1 and MPEG-2 picture, also where the file has none, and for movies on NTSC discs, whose pictures last for 2 or 3 fields in turn |
+| Joined recordings | DVDs and files of DVD recorders often start again from 0 in the middle. The times here go on, and duration and seeking include all parts |
+
+These files rarely tell what is in them, so the codecs are found out from the
+contents.
+
+What is left out:
+
+- What is in the `.IFO` files of a DVD: titles, chapters, angles, and the languages
+  of tracks and colors of subtitles. Each `.VOB` file is opened on its own.
+- Encrypted parts of DVDs
+- SDDS sound, and the files of DVD-Audio and HD DVD (`.aob`, `.evo`)
+- In files of more than 16 MB, a short recording between two others can be missed
+  when opening. It is found when reading gets there, and the times after it and the
+  duration change then.
+- For video without a container of more than 32 MB, the duration is an estimate.
+  The first seek reads everything before that place.
+
+### Tests with real files
+
 So far everything was tested with files made by FFmpeg or by hand, and not with
-real discs or broadcasts. PGS, DTS-HD, AC-3 inside TrueHD, and the languages and
+real discs or broadcasts. For DVDs and Video CDs, files made by mplex, dvdauthor,
+spumux and vcdimager were tried once as well. Files of DVD recorders were only
+imitated by joining others. PGS, DTS-HD, AC-3 inside TrueHD, and the languages and
 pages of DVB subtitles and teletext were only tested with small streams made by
 hand. VVC, VC-1, MP1 and 3D video (MVC) were not tested at all.
 
@@ -86,8 +119,7 @@ cargo run --release --example packets -- clip.ts
 ## Plan
 
 1. **MPEG-TS and M2TS** (done)
-2. **AVI and MPEG-PS:** also OpenDML and DivX; `.mpg`, `.vob`, `.vro`, Video CD
-   and raw MPEG video
+2. **MPEG-PS** (done) **and AVI:** also OpenDML and DivX
 3. **FLV and WMV:** also F4V and ASF
 4. **Older web formats:** RealMedia, Ogg video
 5. **Cameras and studios:** MXF, GXF, LXF, raw DV
@@ -96,18 +128,18 @@ cargo run --release --example packets -- clip.ts
 8. **Games and history:** Bink, Smacker, CRI, PSP, NSV, VIVO, FLIC, Amiga ANIM
 
 `Reader`, `Track` and `Packet` are the same for all formats. What is special about
-a format is in a folder of its own, such as `src/ts`. `src/frames` divides streams
-into pictures and frames of sound, and `src/pes.rs` reads PES packets. MPEG-PS
-needs both of these too.
+a format is in a folder of its own, such as `src/ts` and `src/ps`. `src/frames`
+divides streams into pictures and frames of sound, and `src/pes.rs` reads PES
+packets.
 
 ## Tests
 
 `cargo test` needs nothing but Rust. The clips in `tests/data` were made with
 `tests/data/generate.sh` from synthetic pictures and sound, and are compared with
-what FFmpeg reads from them. `tests/structure.rs` builds streams by hand for what
-FFmpeg does not write.
+what FFmpeg reads from them. `tests/structure.rs` and `tests/program_stream.rs`
+build streams by hand for what FFmpeg does not write.
 
-Larger tests run on request. This one makes 25 files with FFmpeg, with many codecs
+Larger tests run on request. This one makes 41 files with FFmpeg, with many codecs
 and layouts, and compares every packet. It also seeks in longer files:
 
 ```sh

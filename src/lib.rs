@@ -3,11 +3,17 @@
 //! [`Reader`] finds the tracks of a file and gives their pictures, sound and
 //! subtitles to a decoder. It does not decode anything itself.
 //!
-//! The formats are MPEG transport streams, as in broadcasts (`.ts`) and on
-//! Blu-ray discs and AVCHD cameras (`.m2ts`, `.mts`). It is written from the
-//! public specifications: ISO/IEC 13818-1 (ITU-T H.222.0), ETSI EN 300 468, and
-//! those of the codecs, as far as they tell where a picture or a frame of sound
-//! starts and ends.
+//! The formats are:
+//!
+//! - MPEG transport streams, as in broadcasts (`.ts`) and on Blu-ray discs and
+//!   AVCHD cameras (`.m2ts`, `.mts`)
+//! - MPEG program streams (`.mpg`), as on DVDs (`.vob`), from DVD recorders
+//!   (`.vro`) and on Video CDs (`.dat`)
+//! - MPEG-1 and MPEG-2 video without a container (`.m2v`)
+//!
+//! It is written from the public specifications: ISO/IEC 11172-1 and 13818-1
+//! (ITU-T H.222.0), ETSI EN 300 468, and those of the codecs, as far as they tell
+//! where a picture or a frame of sound starts and ends.
 //!
 //! All times and durations are in nanoseconds.
 //!
@@ -37,6 +43,8 @@ mod bits;
 mod error;
 mod frames;
 mod pes;
+mod ps;
+mod raw;
 mod reader;
 mod source;
 mod track;

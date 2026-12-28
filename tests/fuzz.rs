@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use std::{env, fs, panic, thread};
 
-use common::{Stream, mp2, pes, pes_with_extension};
-use video_container_tracer::{Error, Reader};
+use common::{ProgramStream, Stream, mp2, pes, pes_with_extension};
+use video_container_tracer::{Codec, Error, Reader};
 
 struct Random(u64);
 
@@ -36,7 +36,7 @@ impl Random {
 /// The start of each clip, and streams whose contents are damaged before they
 /// are put into packets.
 fn clips() -> Vec<Vec<u8>> {
-    let names = ["clip.ts", "mpeg2.ts", "clip.m2ts"];
+    let names = ["clip.ts", "mpeg2.ts", "clip.m2ts", "clip.vob", "mpeg1.mpg"];
     let clips = names.map(|name| fs::read(format!("tests/data/{name}")).unwrap());
     clips
         .map(|clip| clip[..clip.len().min(192 * 200)].to_vec())
@@ -93,6 +93,65 @@ fn made_up(random: &mut Random) -> Vec<u8> {
         .collect()
 }
 
+/// Program streams, also in the sectors of a CD, and video without a container.
+fn made_up_program(random: &mut Random) -> Vec<u8> {
+    const STARTS: [(u8, &[u8]); 20] = [
+        (0xe0, &[0, 0, 1, 0xb3, 4, 0, 0x30, 0x13, 255, 255, 0xe0, 0]),
+        (0xe0, &[0, 0, 1, 0xb5, 0x14, 0x82, 0, 1, 0, 0]),
+        (0xe0, &[0, 0, 1, 0, 0, 8, 0]),
+        (0xe0, &[0, 0, 1, 0, 0, 16, 0]),
+        (0xe0, &[0, 0, 1, 0, 0, 24, 0]),
+        (0xe0, &[0, 0, 1, 0xb5, 0x8f, 0xff, 0xf3, 0x41, 0x80]),
+        (0xe0, &[0, 0, 1, 1, 1, 0, 0, 1]),
+        (0xe1, &[0, 0, 0, 1, 0x67, 66]),
+        (0xc0, &[0xff, 0xfd, 0x14, 0xc0]),
+        (0xc1, &[0xff, 0xf1, 0x4c, 0x80]),
+        (0xbd, &[0x80, 1, 0, 1, 0x0b, 0x77]),
+        (0xbd, &[0x88, 1, 0, 1, 0x7f, 0xfe, 0x80, 1]),
+        (0xbd, &[0xa0, 1, 0, 4, 0, 1, 0x80]),
+        (0xbd, &[0xa1, 1, 0, 9, 0, 0x92, 0x80]),
+        (0xbd, &[0x20, 0, 9]),
+        (0xbd, &[0x70, 0, 0]),
+        (0xbd, &[0x70, 0, 0x81]),
+        (0xbd, &[0, 0, 9]),
+        (0xbd, &[0x10, 2, 44]),
+        (0xbc, &[0xe0, 255, 0, 0, 0, 4, 0x1b, 0xe1, 0, 0]),
+    ];
+    let mut stream = match random.below(2) {
+        0 => ProgramStream::default(),
+        _ => ProgramStream::mpeg_1(),
+    };
+    let is_video = random.below(4) == 0;
+    let mut time = 0;
+    for _ in 0..=random.below(60) {
+        let (id, start) = STARTS[random.below(if is_video { 7 } else { STARTS.len() })];
+        let mut data = start.to_vec();
+        let range = [2, 256][random.below(2)];
+        data.extend((0..random.below(60)).map(|_| random.below(range) as u8));
+        if is_video {
+            stream.data.extend(data);
+            continue;
+        }
+        time = [time + 3600, time + 3600, time + 3600, 0, 1 << 32][random.below(5)];
+        if random.below(2) == 0 {
+            stream.pack(time);
+        }
+        let shown = (random.below(2) == 0).then_some(time + 9000);
+        stream.packet(id, shown, &data);
+    }
+    if random.below(4) > 0 {
+        return stream.data;
+    }
+    let sector = |part: &[u8]| {
+        let mut sector = vec![0xff; 24];
+        (sector[0], sector[11], sector[15], sector[18]) = (0, 0, 2, 0x62);
+        sector.extend(part);
+        sector.resize(2352, 0);
+        sector
+    };
+    stream.data.chunks(2324).flat_map(sector).collect()
+}
+
 fn damage(random: &mut Random, data: &mut Vec<u8>) {
     let end = match random.below(3) {
         0 => data.len().min(1000),
@@ -132,10 +191,13 @@ fn read_some(random: &mut Random, data: Vec<u8>) {
         while let Some(packet) = reader.next_packet().unwrap() {
             assert!(packet.track < reader.tracks().len());
             assert!(!packet.data.is_empty());
-            total += packet.data.len();
+            // Samples of 20 bits become larger.
+            let track = &reader.tracks()[packet.track];
+            let is_pcm = track.codec() == Codec::Pcm;
+            total += packet.data.len() * if is_pcm { 5 } else { 6 };
         }
         // Every byte is only used once.
-        assert!(total <= size);
+        assert!(total <= size * 6);
         if random.below(2) == 0 {
             reader.select(&[random.below(reader.tracks().len())]);
         }
@@ -145,8 +207,9 @@ fn read_some(random: &mut Random, data: Vec<u8>) {
 
 fn round(seed: u64, clips: &[Vec<u8>]) -> Duration {
     let mut random = Random::new(seed);
-    let mut data = match random.below(2 * clips.len()) {
+    let mut data = match random.below(3 * clips.len()) {
         index if index < clips.len() => clips[index].clone(),
+        index if index < 2 * clips.len() => made_up_program(&mut random),
         _ => made_up(&mut random),
     };
     for _ in 0..random.below(8) {

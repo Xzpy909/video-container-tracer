@@ -151,6 +151,65 @@ impl Stream {
     }
 }
 
+/// A program stream that is being written.
+#[derive(Default)]
+pub struct ProgramStream {
+    pub data: Vec<u8>,
+    is_mpeg_1: bool,
+}
+
+impl ProgramStream {
+    pub fn mpeg_1() -> ProgramStream {
+        ProgramStream {
+            is_mpeg_1: true,
+            ..ProgramStream::default()
+        }
+    }
+
+    /// A pack header, with a time in units of 1/90000 seconds.
+    pub fn pack(&mut self, time: u64) {
+        self.data.extend([0, 0, 1, 0xba]);
+        if self.is_mpeg_1 {
+            self.data.extend(timestamp(2, time));
+            self.data.extend([0x80, 0x1b, 0x91]);
+            return;
+        }
+        let part = |shift: u32, mask: u64| (time >> shift & mask) as u8;
+        self.data.extend([
+            0x44 | part(27, 0x38) | part(28, 3),
+            part(20, 0xff),
+            part(12, 0xf8) | 4 | part(13, 3),
+            part(5, 0xff),
+            part(0, 0x1f) << 3 | 4,
+            1,
+            1,
+            0x89,
+            0xc3,
+            0xf8,
+        ]);
+    }
+
+    /// A packet, with a time in units of 1/90000 seconds.
+    pub fn packet(&mut self, id: u8, time: Option<u64>, data: &[u8]) {
+        if !self.is_mpeg_1 {
+            let mut packet = pes(time, data);
+            packet[3] = id;
+            self.data.extend(packet);
+            return;
+        }
+        let mut contents = vec![0xff; data.len() % 5];
+        contents.extend([0x60, 0x20]);
+        match time {
+            Some(time) => contents.extend(timestamp(2, time)),
+            None => contents.push(15),
+        }
+        contents.extend(data);
+        self.data.extend([0, 0, 1, id]);
+        self.data.extend((contents.len() as u16).to_be_bytes());
+        self.data.extend(contents);
+    }
+}
+
 /// A frame of MP2 with 32 kbit/s, which lasts 24 ms.
 pub fn mp2(content: u8) -> Vec<u8> {
     let mut frame = vec![content; 96];

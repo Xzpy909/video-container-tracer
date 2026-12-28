@@ -10,7 +10,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::{crc32, open, packets};
+use common::{File, crc32, open, packets};
 use video_container_tracer::{Codec, Format, Packet, TrackKind};
 
 const X264: &str = "-c:v libx264 -preset veryfast -g 25 -bf 2 -pix_fmt yuv420p";
@@ -31,8 +31,9 @@ fn path(name: &str) -> PathBuf {
     std::env::temp_dir().join(name)
 }
 
-/// Makes a file and returns its contents, and what ffprobe says about them.
-fn make(name: &str, seconds: u32, options: &str) -> (Vec<u8>, String) {
+/// Makes a file and returns its contents, what ffprobe says about them, and the
+/// ID of each track as in a program stream.
+fn make(name: &str, seconds: u32, options: &str) -> (Vec<u8>, String, Vec<u32>) {
     let path = path(name);
     let sources = format!(
         "-y -f lavfi -i testsrc2=size=352x288:rate=25:duration={seconds} \
@@ -42,18 +43,33 @@ fn make(name: &str, seconds: u32, options: &str) -> (Vec<u8>, String) {
     let arguments = "-show_data_hash crc32 -of csv=p=0 \
          -show_entries packet=stream_index,pts,dts,size,flags,data_hash";
     let list = run("ffprobe", arguments, &path);
+    let ids = run(
+        "ffprobe",
+        "-show_entries stream=id -of default=nw=1:nk=1",
+        &path,
+    );
+    let ids = ids.lines().map(|id| {
+        // Tracks of DVDs have the number after the ID of the stream.
+        match u32::from_str_radix(id.trim_start_matches("0x"), 16) {
+            Ok(id @ 0x20..=0xff) => id | 0xbd00,
+            Ok(id) => id & 0xff,
+            Err(_) => 0,
+        }
+    });
+    let ids = ids.collect();
     let data = std::fs::read(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
-    (data, list)
+    (data, list, ids)
 }
 
 fn compare(name: &str, options: &str, codecs: &[Codec]) {
-    let (data, list) = make(name, 3, options);
+    let (data, list, ids) = make(name, 3, options);
     let mut reader = open(data);
-    let format = if name.ends_with(".ts") {
-        Format::MpegTs
-    } else {
-        Format::M2ts
+    let format = match name.rsplit('.').next() {
+        Some("ts") => Format::MpegTs,
+        Some("m2ts") => Format::M2ts,
+        Some("m2v") => Format::MpegVideo,
+        _ => Format::MpegPs,
     };
     assert_eq!(reader.format(), format, "{name}");
     let ours: Vec<_> = reader.tracks().iter().map(|track| track.codec()).collect();
@@ -69,7 +85,9 @@ fn compare(name: &str, options: &str, codecs: &[Codec]) {
                 let info = track.audio();
                 // FFmpeg tells the number of channels in the descriptor.
                 if track.codec() != Codec::Opus {
-                    assert_eq!(info.unwrap().sample_rate, 48000, "{name}");
+                    let is_cd = options.contains("vcd");
+                    let rate = if is_cd { 44100 } else { 48000 };
+                    assert_eq!(info.unwrap().sample_rate, rate, "{name}");
                     assert!(info.unwrap().channels > 0, "{name}");
                 }
             }
@@ -79,15 +97,19 @@ fn compare(name: &str, options: &str, codecs: &[Codec]) {
             .programs()
             .iter()
             .find(|p| p.number == track.program());
-        let start = start.unwrap().start_time.unwrap() as i64;
+        let start = start.unwrap().start_time.unwrap_or(0) as i64;
         let ours: Vec<_> = packets.iter().filter(|p| p.track == index).collect();
+        let theirs = match format {
+            Format::MpegPs => ids.iter().position(|&id| id == track.id()).unwrap(),
+            _ => index,
+        };
         let theirs: Vec<Vec<&str>> = list
             .lines()
             .map(|line| line.split(',').collect())
-            .filter(|fields: &Vec<&str>| fields[0] == index.to_string())
+            .filter(|fields: &Vec<&str>| fields[0] == theirs.to_string())
             .collect();
         assert_eq!(ours.len(), theirs.len(), "{name}: track {index}");
-        for (packet, fields) in ours.iter().zip(&theirs) {
+        for (number, (packet, fields)) in ours.iter().zip(&theirs).enumerate() {
             let same = |time: Option<i64>, expected: &str| {
                 let (Some(time), Ok(expected)) = (time, expected.parse::<i64>()) else {
                     return true;
@@ -97,13 +119,22 @@ fn compare(name: &str, options: &str, codecs: &[Codec]) {
                 // Both can count on after the end of the range.
                 (time - expected + 8).rem_euclid(1 << 33) <= 16
             };
+            // If only the first bytes of a frame are in a packet, FFmpeg gives it the
+            // time of the next one.
+            let next = theirs.get(number + 1);
+            // Without a container, it only guesses.
+            let is_unclear =
+                format == Format::MpegVideo || next.is_some_and(|next| next[1] == fields[1]);
             assert!(
-                same(packet.time, fields[1]),
+                is_unclear || same(packet.time, fields[1]),
                 "{name}: {fields:?} {:?}",
                 packet.time
             );
             let decode_time = packet.decode_time.or(packet.time);
-            assert!(same(decode_time, fields[2]), "{name}: {fields:?}");
+            assert!(
+                is_unclear || same(decode_time, fields[2]),
+                "{name}: {fields:?} {decode_time:?}"
+            );
             assert!(!packet.is_damaged, "{name}");
             if track.codec() == Codec::Pcm {
                 continue;
@@ -238,8 +269,76 @@ fn codecs_match_ffmpeg() {
             sound("-c:a aac -program title=Moonforge:st=0 -program title=Calypso:st=1"),
             [H264, Aac],
         ),
+        (
+            "mpeg1.mpg",
+            "-c:v mpeg1video -b:v 1M -bf 2 -c:a mp2 -f mpeg".into(),
+            [Mpeg1Video, Mp3],
+        ),
+        (
+            "mpeg2.vob",
+            "-c:v mpeg2video -b:v 1M -bf 2 -c:a mp2".into(),
+            [Mpeg2Video, Mp3],
+        ),
+        (
+            "ac3.vob",
+            "-c:v mpeg2video -b:v 3M -bf 2 -c:a ac3 -ac 6".into(),
+            [Mpeg2Video, Ac3],
+        ),
+        (
+            "dts.vob",
+            "-c:v mpeg2video -b:v 3M -bf 2 -c:a dca -strict -2 -ac 6".into(),
+            [Mpeg2Video, Dts],
+        ),
+        (
+            "pcm.vob",
+            "-c:v mpeg2video -b:v 3M -bf 2 -c:a pcm_dvd".into(),
+            [Mpeg2Video, Pcm],
+        ),
+        ("vcd.mpg", "-target pal-vcd".into(), [Mpeg1Video, Mp3]),
+        (
+            "svcd.mpg",
+            "-target pal-svcd -s 352x288".into(),
+            [Mpeg2Video, Mp3],
+        ),
+        (
+            "dvd.mpg",
+            "-target pal-dvd -s 352x288".into(),
+            [Mpeg2Video, Ac3],
+        ),
+        (
+            "ntsc.mpg",
+            "-target ntsc-dvd -s 352x288".into(),
+            [Mpeg2Video, Ac3],
+        ),
+        (
+            "fields.vob",
+            "-c:v mpeg2video -b:v 1M -bf 2 -flags +ildct+ilme -c:a mp2".into(),
+            [Mpeg2Video, Mp3],
+        ),
+        ("h264.vob", sound("-c:a mp2"), [H264, Mp3]),
+        ("h264_ac3.vob", sound("-c:a ac3"), [H264, Ac3]),
+        (
+            "mpeg4.vob",
+            "-c:v mpeg4 -b:v 1M -bf 2 -c:a libmp3lame".into(),
+            [Mpeg4Video, Mp3],
+        ),
     ] {
         compare(name, &options, &codecs);
+    }
+    for (name, options, codec) in [
+        (
+            "mpeg1.m2v",
+            "-map 0:v -c:v mpeg1video -f mpeg1video",
+            Mpeg1Video,
+        ),
+        ("mpeg2.m2v", "-map 0:v -c:v mpeg2video -bf 2", Mpeg2Video),
+        (
+            "open.m2v",
+            "-map 0:v -c:v mpeg2video -bf 2 -flags +ildct+ilme -r 30000/1001",
+            Mpeg2Video,
+        ),
+    ] {
+        compare(name, options, &[codec]);
     }
 }
 
@@ -283,18 +382,83 @@ fn blu_ray_sound_matches_ffmpeg() {
     }
 }
 
+/// Joined recordings, each with times from the start, have to go on.
+#[test]
+#[ignore = "needs FFmpeg"]
+fn joined_recordings() {
+    let options = "-c:v mpeg2video -b:v 6M -minrate 6M -g 12 -bf 2 -c:a ac3 -f vob";
+    let long = make("joined.vob", 40, options).0;
+    let short = make("joined.vob", 2, options).0;
+    let parts = [&short, &long, &short, &short, &long];
+    let data = parts.map(|part| &part[..]).concat();
+    // Larger than what is searched completely.
+    assert!(data.len() > 20 << 20, "{}", data.len());
+    let mut reader = open(data);
+    let expected = 86_000_000_000;
+    let duration = reader.duration().unwrap();
+    assert!((duration - expected).abs() < 100_000_000, "{duration}");
+    let all = packets(&mut reader);
+    assert_eq!(reader.duration(), Some(duration));
+    let mut times: Vec<_> = all.iter().filter(|p| p.track == 0).collect();
+    assert_eq!(times.len(), 86 * 25);
+    times.sort_by_key(|packet| packet.time);
+    for (number, packet) in (0..).zip(times) {
+        let expected = number * 40_000_000;
+        let time = packet.time.unwrap();
+        assert!((time - expected).abs() < 60_000_000, "{time} {expected}");
+    }
+    seek_everywhere("joined.vob", &mut reader, &all, 86_000);
+}
+
+/// Sound of DVDs has to be decoded to the same too.
+#[test]
+#[ignore = "needs FFmpeg"]
+fn dvd_sound_matches_ffmpeg() {
+    for (channels, rate, codec, bits) in [
+        (1, 96000, "s24be", 24),
+        (2, 48000, "s16be", 16),
+        (2, 48000, "s24be", 24),
+        (6, 48000, "s16be", 16),
+        (6, 48000, "s24be", 24),
+    ] {
+        let path = path(&format!("{channels}-{bits}.vob"));
+        let sines: Vec<_> = (1..=channels).map(|n| format!("sin({n}000*t)/2")).collect();
+        let format = if bits == 16 { "s16" } else { "s32" };
+        let options = format!(
+            "-y -f lavfi -i aevalsrc={}:s={rate}:d=1 -c:a pcm_dvd -sample_fmt {format}",
+            sines.join("|")
+        );
+        run("ffmpeg", &options, &path);
+        let mut reader = open(std::fs::read(&path).unwrap());
+        let info = reader.tracks()[0].audio().unwrap().clone();
+        assert_eq!((info.channels, info.sample_rate), (channels, rate));
+        assert_eq!(info.pcm.unwrap().bits, bits);
+        let packets = packets(&mut reader).into_iter();
+        let ours: Vec<u8> = packets.flat_map(|p| p.data).collect();
+        let mut command = Command::new("ffmpeg");
+        command.args(["-v", "error", "-i"]).arg(&path);
+        let theirs = command.args(["-f", codec, "-"]).output().unwrap().stdout;
+        assert!(!ours.is_empty() && ours == theirs, "{channels} {bits}");
+        std::fs::remove_file(&path).unwrap();
+    }
+}
+
 /// Seeks in a longer file, and compares with all packets.
 #[test]
 #[ignore = "needs FFmpeg"]
 fn seeking_in_a_long_file() {
-    for name in ["long.ts", "long.m2ts"] {
-        let more = if name == "long.ts" {
-            ""
-        } else {
-            "-mpegts_m2ts_mode 1"
-        };
-        let options = format!("{X264} -b:v 4M -g 100 -c:a ac3 {more}");
-        let (data, _) = make(name, 120, &options);
+    let mpeg2 = "-c:v mpeg2video -b:v 4M -minrate 4M -g 100 -bf 2";
+    for (name, options) in [
+        ("long.ts", format!("{X264} -b:v 4M -g 100 -c:a ac3")),
+        (
+            "long.m2ts",
+            format!("{X264} -b:v 4M -g 100 -c:a ac3 -mpegts_m2ts_mode 1"),
+        ),
+        ("long.vob", format!("{mpeg2} -c:a ac3")),
+        ("long.mpg", format!("{mpeg2} -c:a mp2 -f mpeg")),
+        ("long.m2v", format!("{mpeg2} -map 0:v")),
+    ] {
+        let (data, _, _) = make(name, 120, &options);
         let mut reader = open(data);
         let duration = reader.duration().unwrap();
         assert!(
@@ -302,17 +466,28 @@ fn seeking_in_a_long_file() {
             "{duration}"
         );
         let all = packets(&mut reader);
-        for tracks in [&[0, 1][..], &[1]] {
-            reader.select(tracks);
-            for time in (-1000..123_000).step_by(1370).map(|time| time * 1_000_000) {
-                reader.seek(time).unwrap();
-                let lead = |p: &&Packet| p.track == tracks[0] && p.is_key;
-                let first = std::iter::from_fn(|| reader.next_packet().unwrap());
-                let first = first.take(200).find(|p| lead(&p)).unwrap();
-                let mut keys = all.iter().filter(lead);
-                let start = keys.clone().next().unwrap();
-                let best = keys.rfind(|key| key.time.unwrap() <= time).unwrap_or(start);
-                assert_eq!(first.offset, best.offset, "{name} {time}");
+        seek_everywhere(name, &mut reader, &all, 120_000);
+    }
+}
+
+/// Compares with all packets after seeking to many times, up to one in
+/// milliseconds.
+fn seek_everywhere(name: &str, reader: &mut File, all: &[Packet], end: i64) {
+    let tracks = [&[0, 1][..], &[1]];
+    for tracks in &tracks[..reader.tracks().len()] {
+        reader.select(tracks);
+        let times = (-1000..end + 3000).step_by(1370);
+        for time in times.map(|time| time * 1_000_000) {
+            reader.seek(time).unwrap();
+            let lead = |p: &&Packet| p.track == tracks[0] && p.is_key;
+            let first = std::iter::from_fn(|| reader.next_packet().unwrap());
+            let first = first.take(200).find(|p| lead(&p)).unwrap();
+            let mut keys = all.iter().filter(lead);
+            let start = keys.clone().next().unwrap();
+            let best = keys.rfind(|key| key.time.unwrap() <= time).unwrap_or(start);
+            assert_eq!(first.offset, best.offset, "{name} {time}");
+            if tracks[0] == 0 {
+                assert_eq!(first.time, best.time, "{name} {time}");
             }
         }
     }

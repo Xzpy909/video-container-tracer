@@ -3,9 +3,9 @@
 
 use std::io::{Read, Seek};
 
-use super::{Demuxer, PROBE, Pid, Start, is_sound_or_video, nanoseconds, split};
+use super::{Demuxer, PROBE, Pid, Start, is_sound_or_video, split};
 use crate::frames::Frame;
-use crate::pes::{self, Parsed};
+use crate::pes::{self, Parsed, nanoseconds};
 use crate::ts::layout::PACKET;
 use crate::{Result, TrackKind};
 

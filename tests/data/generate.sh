@@ -27,3 +27,6 @@ make mpeg2.ts -c:v mpeg2video -b:v 60k -g 12 -bf 2 -flags +ildct+ilme \
 # As on a Blu-ray disc: AC-3 and uncompressed sound.
 make clip.m2ts $h264 -map 0 -map 1 -map 1 -mpegts_m2ts_mode 1 -c:a:0 ac3 -b:a:0 96k \
     -c:a:1 pcm_bluray -ac:a:1 1 -t 0.6
+# As on a DVD, a Video CD, and without a container.
+make clip.vob -c:v mpeg2video -b:v 60k -g 12 -bf 2 -aspect 16:9 -c:a ac3 -b:a 96k
+make mpeg1.mpg -c:v mpeg1video -b:v 60k -g 12 -bf 2 -c:a mp2 -ac 1 -b:a 32k -f mpeg

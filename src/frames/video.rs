@@ -5,7 +5,7 @@
 
 use std::collections::VecDeque;
 
-use super::{Buffer, Frame, h264, h265, mpeg};
+use super::{Buffer, Display, Frame, h264, h265, mpeg};
 use crate::{Codec, VideoInfo};
 
 /// What a unit is for.
@@ -31,6 +31,8 @@ pub(super) struct Unit {
     pub is_intra: bool,
     /// If the picture is one of the two fields of a frame.
     pub field: Option<Field>,
+    /// What is known so far about how the picture is shown.
+    pub display: Option<Display>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +113,7 @@ struct Picture {
     is_key: bool,
     is_intra: bool,
     field: Option<Field>,
+    display: Option<Display>,
     /// Where its first start code is, which may be after a zero.
     start: usize,
 }
@@ -119,7 +122,7 @@ struct Picture {
 const MAX_PICTURE: usize = 128 << 20;
 
 /// Finds the next 0, 0, 1.
-fn find_start_code(data: &[u8], mut from: usize) -> Option<usize> {
+pub(super) fn find_start_code(data: &[u8], mut from: usize) -> Option<usize> {
     while let Some(&[first, second, third]) = data.get(from..from + 3) {
         match (first, second, third) {
             (0, 0, 1) => return Some(from),
@@ -223,6 +226,7 @@ impl VideoFramer {
         };
         picture.is_key |= unit.is_key;
         picture.field = unit.field.or(picture.field);
+        picture.display = unit.display.or(picture.display);
         if matches!(unit.role, Role::Start | Role::Picture) {
             picture.has_started = true;
             picture.is_intra &= unit.is_intra;
@@ -237,11 +241,14 @@ impl VideoFramer {
     fn take(&mut self, end: usize, frames: &mut VecDeque<Frame>) {
         let picture = self.picture.take().unwrap_or_default();
         let mark = self.buffer.mark_at(picture.start.min(end));
+        let position = self.buffer.position();
         let (data, is_damaged) = self.buffer.take(end);
         self.searched -= end.min(self.searched);
         let frame = Frame {
             is_key: picture.is_key || (picture.is_intra && mark.is_random_access),
             is_damaged,
+            position,
+            display: picture.display,
             ..Frame::new(mark, data)
         };
         if let Some((mut first, field)) = self.field.take() {

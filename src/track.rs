@@ -75,7 +75,8 @@ pub enum Codec {
     TrueHd,
     /// Opus. The [configuration](Track::config) is as in Ogg and Matroska.
     Opus,
-    /// Uncompressed audio. [`AudioInfo::pcm`] has the details.
+    /// Uncompressed audio. [`AudioInfo::pcm`] has the details. 20 bits are
+    /// stored in 24.
     Pcm,
     /// Uncompressed audio of SMPTE ST 302, with its header.
     Smpte302,
@@ -90,6 +91,15 @@ pub enum Codec {
     /// Teletext (ETSI EN 300 472), as it is in the PES packets.
     /// [`Track::subtitle_pages`] tells which pages there are.
     Teletext,
+    /// Subtitles of DVDs, as in Matroska (VobSub). A packet is a whole subtitle.
+    /// Its colors and the language are in the `.IFO` files next to the video.
+    DvdSubtitle,
+    /// Subtitles of Super Video CDs (OGT). A packet is a whole subtitle, from its
+    /// size on. The headers of its parts are left out.
+    SvcdSubtitle,
+    /// Subtitles of China Video Discs (CVD). A packet is a whole subtitle, from
+    /// its size on.
+    CvdSubtitle,
     /// Everything else. [`Track::stream_type`] and [`Track::descriptors`] tell
     /// more.
     Other,
@@ -105,7 +115,9 @@ impl Codec {
             Aac | AacLatm | Mp3 | Ac3 | Eac3 | Ac4 | Dts | TrueHd | Opus | Pcm | Smpte302 => {
                 TrackKind::Audio
             }
-            Pgs | TextSt | DvbSubtitle | Teletext => TrackKind::Subtitle,
+            Pgs | TextSt | DvbSubtitle | Teletext | DvdSubtitle | SvcdSubtitle | CvdSubtitle => {
+                TrackKind::Subtitle
+            }
             Other => TrackKind::Other,
         }
     }
@@ -195,6 +207,11 @@ impl Track {
     /// The number of the track in the file. For MPEG-TS this is the PID. Two
     /// tracks have the same one if they are mixed, as TrueHD and AC-3 are on
     /// Blu-ray discs.
+    ///
+    /// For program streams it is the stream ID, such as `0xe0` for video. If
+    /// several tracks share that, the number of the track follows it, such as
+    /// `0xbd80` for the first AC-3 track of a DVD and `0xbd20` for its first
+    /// subtitles.
     pub fn id(&self) -> u32 {
         self.id
     }
@@ -214,7 +231,8 @@ impl Track {
         self.codec
     }
 
-    /// The number that stands for the codec in the program map of MPEG-TS.
+    /// The number that stands for the codec in the program map of MPEG-TS, or 0
+    /// if the file has none.
     pub fn stream_type(&self) -> u8 {
         self.stream_type
     }

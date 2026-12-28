@@ -7,15 +7,19 @@ use std::fs;
 use common::{File, crc32, open, packets};
 use video_container_tracer::{Codec, Format, Packet, TrackKind};
 
-const CLIPS: [&str; 3] = ["clip.ts", "mpeg2.ts", "clip.m2ts"];
+const CLIPS: [&str; 5] = ["clip.ts", "mpeg2.ts", "clip.m2ts", "clip.vob", "mpeg1.mpg"];
 
 fn clip(name: &str) -> File {
     open(fs::read(format!("tests/data/{name}")).unwrap())
 }
 
-/// Whether nanoseconds from the start are the same as a time in the file.
+/// Whether nanoseconds from the start are the same as a time in the file, if
+/// ffprobe found one.
 fn is_same(time: Option<i64>, start: u64, expected: &str) -> bool {
     let time = time.unwrap() as i128 * 9 / 100_000;
+    if expected == "N/A" {
+        return true;
+    }
     let expected: i128 = expected.parse().unwrap();
     (time + i128::from(start) - expected).abs() <= 1
 }
@@ -27,9 +31,14 @@ fn compare(name: &str) {
     let list = fs::read_to_string(format!("tests/data/{name}.packets")).unwrap();
     let mut count = 0;
     for track in 0..reader.tracks().len() {
+        // FFmpeg has the tracks of program streams in the order of the packets.
+        let is_video = |line: &&str| line.split(' ').nth(4) == Some("___");
+        let video = list.lines().find(is_video).unwrap();
+        let is_swapped = track < 2 && !video.starts_with('0');
+        let number = if is_swapped { 1 - track } else { track };
         let expected: Vec<&str> = list
             .lines()
-            .filter(|line| line.split(' ').next() == Some(&track.to_string()))
+            .filter(|line| line.split(' ').next() == Some(&number.to_string()))
             .collect();
         let ours: Vec<_> = packets.iter().filter(|p| p.track == track).collect();
         assert_eq!(ours.len(), expected.len(), "track {track}");
@@ -109,6 +118,26 @@ fn m2ts() {
     let samples: Vec<_> = samples.take(20).collect();
     assert!(samples[0] == 0 && samples.is_sorted());
     assert!(samples[19] > 1000);
+}
+
+#[test]
+fn program_streams() {
+    for (name, codecs) in [
+        ("clip.vob", [Codec::Mpeg2Video, Codec::Ac3]),
+        ("mpeg1.mpg", [Codec::Mpeg1Video, Codec::Mp3]),
+    ] {
+        compare(name);
+        let reader = clip(name);
+        assert_eq!(reader.format(), Format::MpegPs);
+        let tracks = reader.tracks().iter();
+        assert_eq!(tracks.map(|t| t.codec()).collect::<Vec<_>>(), codecs);
+        let info = reader.tracks()[0].video().unwrap();
+        assert_eq!((info.width, info.height), (64, 48));
+        let aspect = if name == "clip.vob" { (4, 3) } else { (1, 1) };
+        assert_eq!(info.pixel_aspect, Some(aspect));
+        let duration = reader.duration().unwrap();
+        assert!((duration - 2_020_000_000).abs() < 30_000_000, "{duration}");
+    }
 }
 
 #[test]

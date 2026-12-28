@@ -9,6 +9,8 @@ pub(crate) struct PesHeader {
     pub decoding: Option<u64>,
     /// Tells apart what is mixed in one stream.
     pub extension: Option<u8>,
+    /// Whether the contents are encrypted.
+    pub is_scrambled: bool,
     /// Size of the contents after the header, or `None` up to the next one.
     pub size: Option<usize>,
 }
@@ -49,6 +51,7 @@ pub(crate) fn parse(data: &[u8]) -> Parsed {
     if data[6] >> 6 != 2 {
         return Parsed::Invalid;
     }
+    header.is_scrambled = data[6] & 0x30 != 0;
     let end = 9 + usize::from(rest);
     let Some(fields) = data.get(9..end) else {
         return Parsed::Incomplete;
@@ -67,8 +70,20 @@ pub(crate) fn parse(data: &[u8]) -> Parsed {
     Parsed::Header(header, end)
 }
 
-/// 33 bits in 5 bytes, with marker bits between them.
-fn timestamp(data: &[u8]) -> Option<u64> {
+/// Nanoseconds between two times in the file. These have 33 bits, and start
+/// again from 0 after about 26 hours. The first may be up to 3 hours earlier.
+pub(crate) fn nanoseconds(time: u64, start: u64) -> i64 {
+    const RANGE: i64 = 1 << 33;
+    let mut ticks = (time as i64 - start as i64).rem_euclid(RANGE);
+    if ticks >= RANGE / 8 * 7 {
+        ticks -= RANGE;
+    }
+    // 100000 / 9 nanoseconds each, rounded.
+    (ticks * 200_000 + 9).div_euclid(18)
+}
+
+/// 33 bits in 5 bytes, with marker bits between them. The data must have all 5.
+pub(crate) fn timestamp(data: &[u8]) -> Option<u64> {
     if data[0] & data[2] & data[4] & 1 == 0 {
         return None;
     }
@@ -126,6 +141,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn times_wrap_around() {
+        let end = 1 << 33;
+        assert_eq!(nanoseconds(90_000, 0), 1_000_000_000);
+        assert_eq!(nanoseconds(1, 0), 11_111);
+        assert_eq!(nanoseconds(0, 2), -22_222);
+        assert_eq!(nanoseconds(89_999, end - 1), 1_000_000_000);
+        assert_eq!(nanoseconds(end - 90_000, 0), -1_000_000_000);
+        // 20 hours.
+        assert_eq!(nanoseconds(6_480_000_000, 0), 72_000_000_000_000);
+    }
+
+    #[test]
     fn times_and_extension() {
         let time = |start: u8, time: u64| {
             let part = |shift: u32| (time >> shift) as u8;
@@ -146,6 +173,7 @@ mod tests {
             decoding: Some(0x1_ffff_ffff),
             extension: Some(0x76),
             size: Some(14),
+            is_scrambled: false,
         };
         assert_eq!(parse(&data), Parsed::Header(expected, 22));
         for end in 0..data.len() {
