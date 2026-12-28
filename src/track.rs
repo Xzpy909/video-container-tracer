@@ -13,6 +13,7 @@ pub struct Track {
     pub(crate) format_tag: Option<u16>,
     pub(crate) windows_format: Option<Vec<u8>>,
     pub(crate) name: Option<String>,
+    pub(crate) mime_type: Option<String>,
     pub(crate) config: Option<Vec<u8>>,
     pub(crate) video: Option<VideoInfo>,
     pub(crate) audio: Option<AudioInfo>,
@@ -82,6 +83,19 @@ pub enum Codec {
     Wmv3,
     #[allow(missing_docs)]
     H263,
+    /// RealVideo 5, also known as RealVideo 1.0.
+    ///
+    /// Packets of all versions of RealVideo are as in Matroska and FFmpeg: the number
+    /// of slices minus 1 in a byte, then for each a 1 and where it starts after all
+    /// of these, both in 32 bits with the lowest byte first, and then the slices. The
+    /// [configuration](Track::config) is what follows the frame rate in the header.
+    Rv10,
+    /// RealVideo G2, also with the changes of RealVideo 8 (`RVTR`).
+    Rv20,
+    /// RealVideo 8.
+    Rv30,
+    /// RealVideo 9 and 10.
+    Rv40,
     #[allow(missing_docs)]
     Vp8,
     #[allow(missing_docs)]
@@ -143,6 +157,22 @@ pub enum Codec {
     Speex,
     /// Nellymoser Asao in FLV.
     Nellymoser,
+    /// RealAudio 1 (14.4).
+    Ra144,
+    /// RealAudio 2 (28.8).
+    Ra288,
+    /// RealAudio G2 to 10, also known as Cooker. The
+    /// [configuration](Track::config) is as in the file.
+    Cook,
+    /// RealAudio 4 and 5 for speech, which is ACELP.net of Sipro. The size of the
+    /// packets tells which of the four bit rates it is: 29, 19, 37 or 20 bytes.
+    Sipr,
+    /// ATRAC3 of Sony, in RealAudio 8. The [configuration](Track::config) is as in
+    /// the file.
+    Atrac3,
+    /// RealAudio Lossless. The [configuration](Track::config) is the whole header
+    /// from `LSD:` on.
+    Ralf,
     /// ADPCM of Flash.
     FlashAdpcm,
     #[allow(missing_docs)]
@@ -195,12 +225,13 @@ impl Codec {
         match self {
             H264 | H264Mvc | Hevc | Vvc | Av1 | Mpeg1Video | Mpeg2Video | Mpeg4Video | Vc1
             | MsMpeg4V1 | MsMpeg4V2 | MsMpeg4V3 | Wmv1 | Wmv2 | Wmv3 | H263 | Vp8 | Vp9 | Mjpeg
-            | Dv | Uncompressed | SorensonH263 | Vp6 | Vp6Alpha | ScreenVideo | ScreenVideo2 => {
-                TrackKind::Video
-            }
+            | Dv | Uncompressed | SorensonH263 | Vp6 | Vp6Alpha | ScreenVideo | ScreenVideo2
+            | Rv10 | Rv20 | Rv30 | Rv40 => TrackKind::Video,
             Aac | AacLatm | Mp3 | Ac3 | Eac3 | Ac4 | Dts | TrueHd | Opus | Pcm | Smpte302
             | Wma1 | Wma2 | WmaPro | WmaLossless | WmaVoice | Flac | Speex | Nellymoser
-            | FlashAdpcm | ALaw | MuLaw => TrackKind::Audio,
+            | FlashAdpcm | ALaw | MuLaw | Ra144 | Ra288 | Cook | Sipr | Atrac3 | Ralf => {
+                TrackKind::Audio
+            }
             Pgs | TextSt | DvbSubtitle | Teletext | DvdSubtitle | SvcdSubtitle | CvdSubtitle
             | Xsub | SubtitleFile | Text => TrackKind::Subtitle,
             Other => TrackKind::Other,
@@ -292,7 +323,7 @@ pub struct Descriptor {
 
 impl Track {
     /// The number of the track in the file. For MPEG-TS this is the PID, and
-    /// for AVI and ASF the number of the stream. Two
+    /// for AVI, ASF and RealMedia the number of the stream. Two
     /// tracks have the same one if they are mixed, as TrueHD and AC-3 are on
     /// Blu-ray discs.
     ///
@@ -330,7 +361,8 @@ impl Track {
     }
 
     /// The four letters that stand for the codec of a video track in AVI or ASF,
-    /// such as `DX50`, or of a track in FLV with Enhanced RTMP, such as `hvc1`.
+    /// such as `DX50`, or of a track in FLV with Enhanced RTMP, such as `hvc1`, or in
+    /// RealMedia, such as `cook`.
     pub fn fourcc(&self) -> Option<[u8; 4]> {
         self.fourcc
     }
@@ -351,6 +383,11 @@ impl Track {
     /// The name of the track, if the file tells.
     pub fn name(&self) -> Option<&str> {
         self.name.as_deref()
+    }
+
+    /// What RealMedia says about the contents, such as `audio/x-pn-realaudio`.
+    pub fn mime_type(&self) -> Option<&str> {
+        self.mime_type.as_deref()
     }
 
     /// What the decoder needs before the first packet. Most codecs have it in
