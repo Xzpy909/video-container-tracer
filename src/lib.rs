@@ -12,11 +12,13 @@
 //! - MPEG-1 and MPEG-2 video without a container (`.m2v`)
 //! - AVI, also with the extensions of OpenDML and DivX (`.avi`, `.divx`)
 //! - FLV, also with the codecs of Enhanced RTMP (`.flv`)
+//! - ASF, which is the format of Windows Media (`.wmv`, `.wma`, `.asf`)
 //!
 //! It is written from the public specifications: ISO/IEC 11172-1 and 13818-1
 //! (ITU-T H.222.0), ETSI EN 300 468, the AVI RIFF File Reference and the OpenDML
-//! extensions, Adobe's specification of FLV, Enhanced RTMP, and those of the codecs, as far as they tell where a picture or a
-//! frame of sound starts and ends.
+//! extensions, Adobe's specification of FLV, Enhanced RTMP, the Advanced Systems
+//! Format Specification, and those of the codecs, as far as they tell where a
+//! picture or a frame of sound starts and ends.
 //!
 //! All times and durations are in nanoseconds.
 //!
@@ -42,6 +44,7 @@
 //! # }
 //! ```
 
+mod asf;
 mod avi;
 mod bits;
 mod error;

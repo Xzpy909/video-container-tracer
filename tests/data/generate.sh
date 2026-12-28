@@ -35,3 +35,5 @@ make mpeg1.mpg -c:v mpeg1video -b:v 60k -g 12 -bf 2 -c:a mp2 -ac 1 -b:a 32k -f m
 # H.264 and AAC as on video sites, and the older codecs of Flash.
 make clip.flv $h264 -c:a aac -b:a 24k
 make flash.flv -c:v flv1 -b:v 60k -g 12 -c:a libmp3lame -ar 22050 -ac 1 -b:a 32k
+# Windows Media.
+make clip.wmv -c:v wmv2 -b:v 60k -g 12 -c:a wmav2 -ac 1 -b:a 32k

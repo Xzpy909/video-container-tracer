@@ -2,7 +2,7 @@ use std::io::{Read, Seek};
 
 use crate::source::Source;
 use crate::ts::layout::Layout;
-use crate::{Result, Track, avi, flv, ps, raw, ts};
+use crate::{Result, Track, asf, avi, flv, ps, raw, ts};
 
 /// The formats that this crate reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -25,6 +25,8 @@ pub enum Format {
     /// FLV of Flash, also with the codecs of Enhanced RTMP. F4V is not this but
     /// MP4.
     Flv,
+    /// ASF, also known as WMV and WMA.
+    Asf,
 }
 
 impl Format {
@@ -37,6 +39,9 @@ impl Format {
         }
         if flv::detect(start) {
             return Some(Format::Flv);
+        }
+        if asf::detect(start) {
+            return Some(Format::Asf);
         }
         let layout = Layout::detect(start);
         let format = layout.map(|layout| layout.format());
@@ -61,6 +66,7 @@ enum Demuxer<R> {
     Raw(Box<raw::Demuxer<R>>),
     Avi(Box<avi::Demuxer<R>>),
     Flv(Box<flv::Demuxer<R>>),
+    Asf(Box<asf::Demuxer<R>>),
 }
 
 /// Calls a method of the demuxer.
@@ -72,6 +78,7 @@ macro_rules! demuxer {
             Demuxer::Raw($demuxer) => $call,
             Demuxer::Avi($demuxer) => $call,
             Demuxer::Flv($demuxer) => $call,
+            Demuxer::Asf($demuxer) => $call,
         }
     };
     (ref $reader:expr, $demuxer:ident => $call:expr) => {
@@ -81,6 +88,7 @@ macro_rules! demuxer {
             Demuxer::Raw($demuxer) => $call,
             Demuxer::Avi($demuxer) => $call,
             Demuxer::Flv($demuxer) => $call,
+            Demuxer::Asf($demuxer) => $call,
         }
     };
 }
@@ -96,12 +104,13 @@ pub struct Packet {
     ///
     /// AVI does not tell it for H.264, HEVC and VC-1, unless pictures are in the
     /// order in which they are shown. Only key packets have it then, and
-    /// `decode_time` is there for the others.
+    /// `decode_time` is there for the others. The same goes for H.264 and HEVC in
+    /// ASF, unless the file has the times when they are shown.
     pub time: Option<i64>,
     /// When to decode it, if that is different from `time`.
     pub decode_time: Option<i64>,
-    /// How long it lasts. This is known for sound, for XSUB subtitles, and for
-    /// video in AVI.
+    /// How long it lasts. This is known for most sound, for XSUB subtitles, for
+    /// video in AVI, and for some video in ASF.
     pub duration: Option<i64>,
     /// How much of the start of the decoded sound to throw away.
     pub trim_start: i64,
@@ -154,6 +163,9 @@ impl<R: Read + Seek> Reader<R> {
             Some(format @ Format::Flv) => {
                 (format, Demuxer::Flv(Box::new(flv::Demuxer::open(source)?)))
             }
+            Some(format @ Format::Asf) => {
+                (format, Demuxer::Asf(Box::new(asf::Demuxer::open(source)?)))
+            }
             Some(format @ (Format::MpegPs | Format::VideoCd)) => {
                 let demuxer = ps::Demuxer::open(source, format)?;
                 (format, Demuxer::Ps(Box::new(demuxer)))
@@ -184,13 +196,13 @@ impl<R: Read + Seek> Reader<R> {
         demuxer!(ref self, demuxer => demuxer.tracks())
     }
 
-    /// The programs that the tracks belong to. AVI and FLV have none.
+    /// The programs that the tracks belong to. AVI, FLV and ASF have none.
     pub fn programs(&self) -> &[Program] {
         match &self.demuxer {
             Demuxer::Ts(demuxer) => demuxer.programs(),
             Demuxer::Ps(demuxer) => demuxer.programs(),
             Demuxer::Raw(demuxer) => demuxer.programs(),
-            Demuxer::Avi(_) | Demuxer::Flv(_) => &[],
+            Demuxer::Avi(_) | Demuxer::Flv(_) | Demuxer::Asf(_) => &[],
         }
     }
 
