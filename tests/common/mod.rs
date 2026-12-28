@@ -525,6 +525,50 @@ impl Asf {
         }
     }
 
+    /// Adds a stream as in DVR-MS, with what Windows says about its type.
+    pub fn binary(&mut self, number: u16, media_type: &[u8]) {
+        let kind = "3AFB65E2-47EF-40F2-AC2C-70A90D71D343";
+        let properties = Asf::properties(kind, number, media_type, &[]);
+        self.header.extend(properties);
+    }
+
+    /// Says that the payloads of a stream have the times of DVR-MS.
+    pub fn has_recorded_times(&mut self, number: u16) {
+        let mut data = vec![0; 48];
+        data.extend(number.to_le_bytes());
+        data.extend([0; 10]);
+        data.extend([0, 0, 1, 0]);
+        data.extend(guid("FD3CC02A-06DB-4CFA-801C-7212D38745E4"));
+        data.extend([48, 0, 0, 0, 0, 0]);
+        let object = asf_object("14E6A5CB-C672-4332-8399-A96952065B5A", &data);
+        self.extension.extend(object);
+    }
+
+    /// Adds a part of a stream as in DVR-MS, with when it starts and ends.
+    pub fn record(&mut self, stream: u8, object: u8, times: WtvTimes, contents: &[u8]) {
+        const PART: usize = 100;
+        let mut extension = vec![0; 8];
+        extension.extend(times.0.to_le_bytes());
+        extension.extend(times.1.to_le_bytes());
+        extension.extend(times.2.to_le_bytes());
+        extension.resize(48, 0);
+        for (number, part) in contents.chunks(PART).enumerate() {
+            let mut data = vec![0x82, 0, 0, 0x11, 0x5d, 0, 0, 0, 0, 0, 0, 0, 0, 0x81];
+            data.extend([0x80 | stream, object]);
+            data.extend(((number * PART) as u32).to_le_bytes());
+            data.push(56);
+            data.extend((contents.len() as u32).to_le_bytes());
+            data.extend([0; 4]);
+            data.extend(&extension);
+            data.extend((part.len() as u16).to_le_bytes());
+            data.extend(part);
+            let padding = (Asf::PACKET - data.len()) as u16;
+            data[5..7].copy_from_slice(&padding.to_le_bytes());
+            data.resize(Asf::PACKET, 0);
+            self.data.extend(data);
+        }
+    }
+
     pub fn write(&self, milliseconds: u64) -> Vec<u8> {
         let count = (self.data.len() / Asf::PACKET) as u64;
         let mut properties = vec![0; 32];
@@ -1407,6 +1451,138 @@ impl Lxf {
             more.splice(0..0, [0, 0]);
         }
         self.packet(1, time, units, &more, &channels.concat());
+    }
+}
+
+/// What Windows says about the type of a stream: `AM_MEDIA_TYPE`, as in files.
+pub fn media_type(kind: &str, subtype: &str, format_kind: &str, format: &[u8]) -> Vec<u8> {
+    let mut data = [guid(kind), guid(subtype)].concat();
+    data.extend([0; 12]);
+    data.extend(guid(format_kind));
+    data.extend((format.len() as u32).to_le_bytes());
+    data.extend(format);
+    data
+}
+
+/// When a part starts and ends, in units of 100 nanoseconds, and flags for captions. -1
+/// if it continues the one before.
+pub type WtvTimes = (i64, i64, u32);
+
+/// A WTV file that is being written.
+#[derive(Default)]
+pub struct Wtv {
+    pub timeline: Vec<u8>,
+    /// What the file says about the recording.
+    pub attributes: Vec<u8>,
+    /// Whether it has large sectors, as it is usual.
+    pub is_large: bool,
+}
+
+impl Wtv {
+    pub const SECTOR: usize = 4096;
+    pub const DATA: &str = "C2D2C395-9A7E-11DA-8BF7-0007E95EAD8D";
+    pub const PROTECTION: &str = "40749583-6B9D-4EEC-B43C-67A1801E1A9B";
+
+    pub fn chunk(&mut self, kind: &str, stream: u32, contents: &[u8]) {
+        self.timeline.extend(guid(kind));
+        let size = contents.len() as u32 + 32;
+        self.timeline.extend(size.to_le_bytes());
+        self.timeline.extend(stream.to_le_bytes());
+        self.timeline.extend([0; 8]);
+        self.timeline.extend(contents);
+        let size = self.timeline.len().next_multiple_of(8);
+        self.timeline.resize(size, 0);
+    }
+
+    pub fn stream(&mut self, stream: u32, media_type: &[u8]) {
+        let contents = [&[0; 28], media_type].concat();
+        self.chunk("2313A4ED-BF2D-454F-AD8A-D95BA7F91FEE", stream, &contents);
+    }
+
+    /// Adds something that is said about a stream, whose contents start after some
+    /// other bytes.
+    pub fn detail(&mut self, kind: &str, stream: u32, start: usize, contents: &[u8]) {
+        let contents = [&vec![0; start], contents].concat();
+        self.chunk(kind, stream, &contents);
+    }
+
+    /// Adds a part of a stream.
+    pub fn add(&mut self, stream: u32, times: WtvTimes, data: &[u8]) {
+        let mut contents = vec![0; 8];
+        contents.extend(times.0.to_le_bytes());
+        contents.extend(times.1.to_le_bytes());
+        contents.extend([0; 8]);
+        contents.extend(times.2.to_le_bytes());
+        contents.resize(48, 0);
+        let kind = "1BE6055B-A997-4349-8817-1A655A298A97";
+        self.chunk(kind, stream, &contents);
+        self.chunk(Wtv::DATA, stream, data);
+    }
+
+    pub fn attribute(&mut self, name: &str, kind: u32, value: &[u8]) {
+        let start = guid("6DD7FE5A-1DC8-4A8F-9922-FAB11C381453");
+        self.attributes.extend(start);
+        self.attributes.extend(kind.to_le_bytes());
+        self.attributes.extend((value.len() as u32).to_le_bytes());
+        self.attributes.extend(utf16(name));
+        self.attributes.extend(value);
+    }
+
+    fn entry(name: &str, size: u64, first: u32, depth: u32) -> Vec<u8> {
+        let mut data = guid("9174B792-7059-4470-88DF-063B82CC213D");
+        let name = utf16(name);
+        data.extend((48 + name.len() as u16).to_le_bytes());
+        data.extend([0; 6]);
+        data.extend(size.to_le_bytes());
+        data.extend((name.len() as u32 / 2).to_le_bytes());
+        data.extend([0; 4]);
+        data.extend(name);
+        data.extend(first.to_le_bytes());
+        data.extend(depth.to_le_bytes());
+        data
+    }
+
+    /// Writes the file. The sectors of the timeline are there from the last one to the
+    /// first one.
+    pub fn write(&self) -> Vec<u8> {
+        const IS_SMALL: u64 = 1 << 63;
+        // The start, the directory, the attributes, and lists of sectors.
+        const FIRST: usize = 5;
+        let (sector, flag) = match self.is_large {
+            true => (Wtv::SECTOR * 64, 0),
+            false => (Wtv::SECTOR, IS_SMALL),
+        };
+        let sectors: Vec<_> = self.timeline.chunks(sector).collect();
+        let count = sectors.len();
+        let mut out = guid("2000D8B7-4937-11DA-A64E-0007E95EAD8D");
+        let directory = [
+            Wtv::entry("timeline", self.timeline.len() as u64 | flag, 3, 2),
+            Wtv::entry(
+                "table.0.entries.legacy_attrib",
+                self.attributes.len() as u64 | IS_SMALL,
+                2,
+                0,
+            ),
+        ];
+        let directory = directory.concat();
+        out.resize(48, 0);
+        out.extend((directory.len() as u32).to_le_bytes());
+        out.extend([0, 0, 0, 0, 1, 0, 0, 0]);
+        let mut add = |number: usize, data: &[u8]| {
+            out.resize(number * Wtv::SECTOR, 0);
+            out.extend(data);
+        };
+        add(1, &directory);
+        add(2, &self.attributes);
+        add(3, &4u32.to_le_bytes());
+        let place = |number: usize| FIRST + (count - 1 - number) * sector / Wtv::SECTOR;
+        let list = (0..count).flat_map(|number| (place(number) as u32).to_le_bytes());
+        add(4, &list.collect::<Vec<_>>());
+        for number in (0..count).rev() {
+            add(place(number), sectors[number]);
+        }
+        out.resize(out.len().next_multiple_of(Wtv::SECTOR), 0);
+        out
     }
 }
 

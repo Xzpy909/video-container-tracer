@@ -5,7 +5,7 @@ use std::ops::Range;
 
 /// A media object, such as a picture, or a part of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Payload {
+pub(crate) struct Payload {
     /// The number of the stream.
     pub stream: u8,
     pub is_key: bool,
@@ -24,7 +24,7 @@ pub(super) struct Payload {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct DataPacket {
+pub(crate) struct DataPacket {
     pub payloads: Vec<Payload>,
     /// Whether something in it is wrong, so that payloads may be missing.
     pub is_damaged: bool,

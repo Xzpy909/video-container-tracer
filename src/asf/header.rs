@@ -5,10 +5,10 @@ use crate::windows::{u16_at, u32_at};
 use crate::{Error, Result};
 
 /// Identifies objects and types.
-pub(super) type Guid = [u8; 16];
+pub(crate) type Guid = [u8; 16];
 
 /// The first three parts are stored with the least significant byte first.
-const fn guid(first: u32, second: u16, third: u16, rest: u64) -> Guid {
+pub(crate) const fn guid(first: u32, second: u16, third: u16, rest: u64) -> Guid {
     let (a, b, c, d) = (
         first.to_le_bytes(),
         second.to_le_bytes(),
@@ -21,9 +21,9 @@ const fn guid(first: u32, second: u16, third: u16, rest: u64) -> Guid {
     ]
 }
 
-pub(super) const HEADER: Guid = guid(0x75b22630, 0x668e, 0x11cf, 0xa6d9_00aa_0062_ce6c);
-pub(super) const DATA: Guid = guid(0x75b22636, 0x668e, 0x11cf, 0xa6d9_00aa_0062_ce6c);
-pub(super) const SIMPLE_INDEX: Guid = guid(0x33000890, 0xe5b1, 0x11cf, 0x89f4_00a0_c903_49cb);
+pub(crate) const HEADER: Guid = guid(0x75b22630, 0x668e, 0x11cf, 0xa6d9_00aa_0062_ce6c);
+pub(crate) const DATA: Guid = guid(0x75b22636, 0x668e, 0x11cf, 0xa6d9_00aa_0062_ce6c);
+pub(crate) const SIMPLE_INDEX: Guid = guid(0x33000890, 0xe5b1, 0x11cf, 0x89f4_00a0_c903_49cb);
 
 const FILE_PROPERTIES: Guid = guid(0x8cabdca1, 0xa947, 0x11cf, 0x8ee4_00c0_0c20_5365);
 const STREAM_PROPERTIES: Guid = guid(0xb7dc0791, 0xa9b7, 0x11cf, 0x8ee6_00c0_0c20_5365);
@@ -48,15 +48,17 @@ const JFIF: Guid = guid(0xb61be100, 0x5b4e, 0x11cf, 0xa8fd_0080_5f5c_442b);
 const AUDIO_SPREAD: Guid = guid(0xbfc3cd50, 0x618f, 0x11cf, 0x8bb2_00aa_00b4_e220);
 
 const SAMPLE_DURATION: Guid = guid(0xc6bd9450, 0x867f, 0x4907, 0x83a3_c779_21b7_33ad);
+const BINARY: Guid = guid(0x3afb65e2, 0x47ef, 0x40f2, 0xac2c_70a9_0d71_d343);
+pub(crate) const RECORDED: Guid = guid(0xfd3cc02a, 0x06db, 0x4cfa, 0x801c_7212_d387_45e4);
 const PIXEL_ASPECT: Guid = guid(0x1b1ee554, 0xf9ea, 0x4bc8, 0x821a_376b_74e4_c4b8);
 
-pub(super) fn u64_at(data: &[u8], at: usize) -> Option<u64> {
+pub(crate) fn u64_at(data: &[u8], at: usize) -> Option<u64> {
     let bytes = data.get(at..at.checked_add(8)?)?;
     Some(u64::from_le_bytes(bytes.try_into().ok()?))
 }
 
 /// An object starts with its type and size, which includes these.
-pub(super) const OBJECT: usize = 24;
+pub(crate) const OBJECT: usize = 24;
 
 /// Goes through objects that follow each other. The last one can be cut off.
 fn objects(mut data: &[u8]) -> impl Iterator<Item = (Guid, &[u8])> {
@@ -73,18 +75,21 @@ fn objects(mut data: &[u8]) -> impl Iterator<Item = (Guid, &[u8])> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     Audio,
     Video,
     /// Single pictures in JPEG.
     Jpeg,
+    /// Something else, whose format starts with a media type of Windows. Recordings
+    /// of Windows Media Center (DVR-MS) have this for sound and subtitles.
+    Binary,
     /// For example commands, which tell a player to show a text or a website.
     Other,
 }
 
 /// Sound can be mixed up, so that a lost packet does less harm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Spread {
+pub(crate) struct Spread {
     /// How many packets are mixed.
     pub span: usize,
     pub packet: usize,
@@ -122,15 +127,17 @@ impl Spread {
 
 /// Something that comes with each media object of a stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Extension {
+pub(crate) enum Extension {
     /// How long it lasts, in milliseconds.
     Duration,
     PixelAspect,
+    /// When it starts and ends, in recordings of Windows Media Center.
+    Recorded,
     Other,
 }
 
 #[derive(Debug, Clone)]
-pub(super) struct Stream {
+pub(crate) struct Stream {
     pub number: u8,
     pub kind: Kind,
     /// `WAVEFORMATEX` or `BITMAPINFOHEADER`, with what comes after it.
@@ -150,7 +157,7 @@ pub(super) struct Stream {
 }
 
 #[derive(Debug, Clone, Default)]
-pub(super) struct Headers {
+pub(crate) struct Headers {
     pub streams: Vec<Stream>,
     pub packet_size: u32,
     /// How much later all times are, in milliseconds.
@@ -160,6 +167,8 @@ pub(super) struct Headers {
     /// Whether it was written while it was sent, so that sizes and times are not
     /// known.
     pub is_broadcast: bool,
+    /// Whether it is a protected recording of Windows Media Center.
+    pub is_protected: bool,
 }
 
 /// What an object says about a stream apart from its properties.
@@ -192,7 +201,7 @@ struct Parser {
 
 /// Reads the contents of the header, without its own type, size and count.
 /// `data_size` is the size of all data packets together.
-pub(super) fn parse(data: &[u8], data_size: u64) -> Result<Headers> {
+pub(crate) fn parse(data: &[u8], data_size: u64) -> Result<Headers> {
     let mut parser = Parser {
         data_size,
         ..Parser::default()
@@ -288,6 +297,7 @@ impl Parser {
             AUDIO => Kind::Audio,
             VIDEO => Kind::Video,
             JFIF => Kind::Jpeg,
+            BINARY => Kind::Binary,
             _ => Kind::Other,
         };
         let correction = data.get(16..32)?;
@@ -315,7 +325,7 @@ impl Parser {
                 size = u32_at(format, 0).zip(u32_at(format, 4));
                 &[]
             }
-            Kind::Audio | Kind::Other => format,
+            Kind::Audio | Kind::Binary | Kind::Other => format,
         };
         self.headers.streams.push(Stream {
             number,
@@ -351,6 +361,7 @@ impl Parser {
             let kind = match *rest.first_chunk::<16>()? {
                 SAMPLE_DURATION => Extension::Duration,
                 PIXEL_ASPECT => Extension::PixelAspect,
+                RECORDED => Extension::Recorded,
                 _ => Extension::Other,
             };
             let size = u16_at(rest, 16)?;
@@ -391,6 +402,9 @@ impl Parser {
             stream.pixel_aspect = aspect.filter(|&(x, y)| x > 0 && y > 0);
             stream.has_variable_rate = value("IsVBR").is_some_and(|value| value != 0);
         }
+        let mut attributes = self.attributes.iter();
+        self.headers.is_protected =
+            attributes.any(|a| a.name == "WM/WMRVContentProtected" && a.value != 0);
         let streams = &mut self.headers.streams;
         if self.is_encrypted && !streams.iter().any(|stream| stream.is_encrypted) {
             for stream in streams {
@@ -412,7 +426,7 @@ impl Parser {
 }
 
 /// Text in UTF-16, up to a zero.
-fn text(data: &[u8]) -> String {
+pub(crate) fn text(data: &[u8]) -> String {
     let units = data.chunks_exact(2).map(|two| [two[0], two[1]]);
     let units = units.map(u16::from_le_bytes).take_while(|&unit| unit != 0);
     let text: String = char::decode_utf16(units)

@@ -17,7 +17,7 @@ use std::{env, fs, panic, thread};
 
 use common::{
     Asf, Avi, AviIndex, Dv, Flv, Gxf, Lxf, Mxf, MxfEnd, Ogg, ProgramStream, Pva, Rm, Stream, Ty,
-    archive, mp2, mpeg2, pes, pes_with_extension, protected,
+    Wtv, archive, media_type, mp2, mpeg2, pes, pes_with_extension, protected,
 };
 use video_container_tracer::{Codec, Error, Reader};
 
@@ -54,6 +54,7 @@ fn clips() -> Vec<Vec<u8>> {
         "vp8.ogv",
         "clip.ogm",
         "clip.mxf",
+        "clip.wtv",
     ];
     let clips = names.map(|name| fs::read(format!("tests/data/{name}")).unwrap());
     clips
@@ -711,6 +712,138 @@ fn made_up_lxf(random: &mut Random) -> Vec<u8> {
     lxf.data
 }
 
+/// Types of streams in WTV and DVR-MS: the major type, the subtype, and what follows.
+fn windows_type(random: &mut Random) -> Vec<u8> {
+    const END: &str = "-0000-0010-8000-00AA00389B71";
+    const MPEG_2: &str = "-DB46-11CF-B4D1-00805F6CBBEA";
+    const TYPES: [(&str, &str, &str, &str); 11] = [
+        ("73646976", END, "E06D8026", MPEG_2),
+        ("73646976", END, "34363248", END),
+        ("73646976", END, "33564D57", END),
+        ("73647561", END, "E06D802B", MPEG_2),
+        ("73647561", END, "E06D802C", MPEG_2),
+        ("73647561", END, "00000001", END),
+        ("73647561", END, "000000FF", END),
+        (
+            "E06D8020",
+            MPEG_2,
+            "34FFCBC3",
+            "-D5B3-4171-9002-D4C60301697F",
+        ),
+        (
+            "B88B8A89",
+            "-B049-4C80-ADCF-5898985E22C1",
+            "F72A76E3",
+            "-EB0A-11D0-ACE4-0000C0CC16BA",
+        ),
+        (
+            "B88B8A89",
+            "-B049-4C80-ADCF-5898985E22C1",
+            "F52ADDAA",
+            "-36F0-43F5-95EA-6D866484262A",
+        ),
+        ("455F176C", MPEG_2, "E06D8026", MPEG_2),
+    ];
+    let (kind, kind_end, subtype, end) = TYPES[random.below(TYPES.len())];
+    let wave = [
+        0x50, 0, 2, 0, 0x80, 0xbb, 0, 0, 0, 0, 0, 0, 4, 0, 16, 0, 2, 0, 0x11, 0x90,
+    ];
+    media_type(
+        &format!("{kind}{kind_end}"),
+        &format!("{subtype}{end}"),
+        "05589F81-C356-11CE-BF01-00AA0055595A",
+        &wave[..random.below(21)],
+    )
+}
+
+/// Parts of streams with their times, for `add`.
+fn windows_parts(random: &mut Random, mut add: impl FnMut(&mut Random, (i64, i64, u32), &[u8])) {
+    let mut time = 0;
+    for _ in 0..random.below(80) {
+        let data = match random.below(6) {
+            0 | 1 => picture(random),
+            2 => mp2(random.below(256) as u8).repeat(1 + random.below(30)),
+            3 => vec![
+                0x20,
+                0,
+                0x0f,
+                0x10,
+                0,
+                1,
+                0,
+                random.below(4) as u8,
+                1,
+                2,
+                0xff,
+            ],
+            4 => [
+                &[0x15; 2],
+                &vec![random.below(256) as u8; random.below(3200)][..],
+            ]
+            .concat(),
+            _ => vec![random.below(256) as u8; random.below(300)],
+        };
+        let next = time + 400_000;
+        time = [next, next, next, next, 0, 1 << 55][random.below(6)];
+        let flags = [0, 0x80, 0x100][random.below(3)];
+        let start = [time, time, -1, i64::MAX][random.below(4)];
+        add(random, (start, start.wrapping_add(300_000), flags), &data);
+    }
+}
+
+fn made_up_wtv(random: &mut Random) -> Vec<u8> {
+    const DETAILS: [(&str, usize); 6] = [
+        ("E292666D-9C02-448D-AA8D-781A93FDC395", 12),
+        ("501CBFBE-B849-42CE-9BE9-3DB869FB82B3", 8),
+        ("4BD4E1C4-90A1-4109-8236-27F00E7DCC5B", 12),
+        ("5DCEC048-D0B9-4163-872C-4F32223BE88A", 8),
+        ("9599D950-5F33-4617-AF7C-1E54B510DAA3", 8),
+        (Wtv::PROTECTION, 8),
+    ];
+    let mut wtv = Wtv::default();
+    let count = 1 + random.below(4);
+    for stream in 0..count as u32 {
+        wtv.stream(stream, &windows_type(random));
+    }
+    windows_parts(random, |random, times, data| {
+        let stream = random.below(count) as u32;
+        wtv.add(stream, times, data);
+        match random.below(30) {
+            0 => wtv.stream(stream, &windows_type(random)),
+            1 => {
+                let (kind, start) = DETAILS[random.below(DETAILS.len())];
+                let data: Vec<u8> = (0..12).map(|_| random.below(256) as u8).collect();
+                wtv.detail(kind, stream, start, &data);
+            }
+            _ => {}
+        }
+    });
+    if random.below(4) == 0 {
+        wtv.attribute("WM/WMRVContentProtected", 3, &[1, 0, 0, 0]);
+    }
+    wtv.is_large = random.below(4) == 0;
+    wtv.write()
+}
+
+fn made_up_dvr_ms(random: &mut Random) -> Vec<u8> {
+    let mut asf = Asf::default();
+    let count = 1 + random.below(3);
+    for number in 1..=count as u16 {
+        match random.below(3) {
+            0 => asf.video(number, b"DVR ", &[]),
+            _ => asf.binary(number, &windows_type(random)),
+        }
+        asf.has_recorded_times(number);
+    }
+    let mut object = 0u8;
+    windows_parts(random, |random, times, data| {
+        let stream = 1 + random.below(count) as u8;
+        asf.record(stream, object, times, data);
+        object = object.wrapping_add(1);
+    });
+    asf.write(0)
+}
+
 fn damage(random: &mut Random, data: &mut Vec<u8>) {
     let end = match random.below(3) {
         0 => data.len().min(1000),
@@ -793,7 +926,7 @@ fn read_some(random: &mut Random, data: Vec<u8>) {
 
 fn round(seed: u64, clips: &[Vec<u8>]) -> Duration {
     let mut random = Random::new(seed);
-    let mut data = match random.below(12 * clips.len()) {
+    let mut data = match random.below(14 * clips.len()) {
         index if index < clips.len() => clips[index].clone(),
         index if index < 2 * clips.len() => made_up_program(&mut random),
         index if index < 3 * clips.len() => made_up_avi(&mut random),
@@ -804,7 +937,9 @@ fn round(seed: u64, clips: &[Vec<u8>]) -> Duration {
         index if index < 8 * clips.len() => made_up(&mut random),
         index if index < 9 * clips.len() => made_up_gxf(&mut random),
         index if index < 10 * clips.len() => made_up_mxf(&mut random),
-        index if index < 11 * clips.len() => made_up_recording(&mut random),
+        index if index < 11 * clips.len() => made_up_wtv(&mut random),
+        index if index < 12 * clips.len() => made_up_dvr_ms(&mut random),
+        index if index < 13 * clips.len() => made_up_recording(&mut random),
         // Larger than the others.
         index if index % 8 == 0 => made_up_dv(&mut random),
         _ => made_up_lxf(&mut random),

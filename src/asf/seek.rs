@@ -3,8 +3,9 @@
 
 use std::io::{Read, Seek};
 
+use super::file::{Loaded, read};
 use super::header::{OBJECT, SIMPLE_INDEX, u64_at};
-use super::{Contents, Demuxer, MS, Place, read};
+use super::{Contents, Demuxer, MS, Place};
 use crate::windows::u32_at;
 use crate::{Result, TrackKind};
 
@@ -62,8 +63,8 @@ impl<R: Read + Seek> Demuxer<R> {
         tracks.sort_by_key(|&track| self.tracks[track].id());
         self.indexes.resize_with(self.tracks.len(), || None);
         let mut tracks = tracks.into_iter();
-        while at < self.source.length() {
-            let start = read(&mut self.source, at, OBJECT as u64)?;
+        while at < self.file.source.length() {
+            let start = read(&mut self.file.source, at, OBJECT as u64)?;
             let Some(size) = u64_at(&start, 16).filter(|&size| size >= OBJECT as u64) else {
                 break;
             };
@@ -72,7 +73,7 @@ impl<R: Read + Seek> Demuxer<R> {
                     break;
                 };
                 let contents = at + OBJECT as u64;
-                let data = read(&mut self.source, contents, size - OBJECT as u64)?;
+                let data = read(&mut self.file.source, contents, size - OBJECT as u64)?;
                 self.indexes[track] = Index::parse(&data);
             }
             at = at.saturating_add(size);
@@ -90,7 +91,7 @@ impl<R: Read + Seek> Demuxer<R> {
         let Some(lead) = lead else {
             // Such tracks have gaps of any length.
             self.reset();
-            self.position = self.start;
+            self.file.position = self.file.start;
             for &track in &tracks {
                 self.streams[track].from_time = Some(time);
             }
@@ -112,7 +113,7 @@ impl<R: Read + Seek> Demuxer<R> {
             places.push((track, from));
         }
         self.reset();
-        self.position = place.0;
+        self.file.position = place.0;
         for (track, from) in places {
             let is_video = self.tracks[track].kind() == TrackKind::Video;
             let is_playing = is_video || self.tracks[track].kind() == TrackKind::Audio;
@@ -121,7 +122,7 @@ impl<R: Read + Seek> Demuxer<R> {
             match from {
                 Some(from) => {
                     stream.from = from;
-                    self.position = self.position.min(from.0);
+                    self.file.position = self.file.position.min(from.0);
                 }
                 // It starts later.
                 None if is_playing => {}
@@ -151,7 +152,7 @@ impl<R: Read + Seek> Demuxer<R> {
             before = place;
         }
         // The first one is later.
-        self.position = self.start;
+        self.file.position = self.file.start;
         while let Some(loaded) = self.load()? {
             let starts = self.starts(track, &loaded, true);
             if let Some(&(place, stored)) = starts.first() {
@@ -162,13 +163,13 @@ impl<R: Read + Seek> Demuxer<R> {
                 return Ok((place, shown));
             }
         }
-        Ok(((self.start, 0), time))
+        Ok(((self.file.start, 0), time))
     }
 
     /// When the picture at a place is shown.
     fn shown_time(&mut self, track: usize, place: Place) -> Result<Option<i64>> {
         self.reset();
-        self.position = place.0;
+        self.file.position = place.0;
         let selected: Vec<_> = self.streams.iter().map(|s| s.is_selected).collect();
         for (other, stream) in self.streams.iter_mut().enumerate() {
             stream.is_selected = other == track;
@@ -188,7 +189,7 @@ impl<R: Read + Seek> Demuxer<R> {
 
     /// The media objects of a track that start in a data packet, with their times in
     /// the file.
-    fn starts(&self, track: usize, loaded: &super::Loaded, only_keys: bool) -> Vec<(Place, i64)> {
+    fn starts(&self, track: usize, loaded: &Loaded, only_keys: bool) -> Vec<(Place, i64)> {
         let is_video = self.tracks[track].kind() == TrackKind::Video;
         let number = self.streams[track].number;
         let payloads = loaded.payloads.iter().enumerate();
@@ -203,23 +204,26 @@ impl<R: Read + Seek> Demuxer<R> {
     /// Finds a data packet from which on a track is later than a time, and before
     /// which it is not.
     fn first_after(&mut self, track: usize, time: i64) -> Result<u64> {
-        let size = u64::from(self.packet_size);
-        let (mut low, mut high) = (0, (self.end - self.start.min(self.end)).div_ceil(size));
+        let size = u64::from(self.file.packet_size);
+        let (mut low, mut high) = (
+            0,
+            (self.file.end - self.file.start.min(self.file.end)).div_ceil(size),
+        );
         while low < high {
             let middle = low + (high - low) / 2;
-            match self.time_near(track, self.start + middle * size)? {
+            match self.time_near(track, self.file.start + middle * size)? {
                 Some(there) if there <= time => low = middle + 1,
                 _ => high = middle,
             }
         }
-        Ok((self.start + low * size).min(self.end))
+        Ok((self.file.start + low * size).min(self.file.end))
     }
 
     /// The next time of a track after a place.
     fn time_near(&mut self, track: usize, from: u64) -> Result<Option<i64>> {
-        self.position = from;
+        self.file.position = from;
         let mut other = None;
-        while self.position < from.saturating_add(NEAR) {
+        while self.file.position < from.saturating_add(NEAR) {
             let Some(loaded) = self.load()? else {
                 // The track has ended.
                 return Ok(None);
@@ -242,20 +246,20 @@ impl<R: Read + Seek> Demuxer<R> {
         time: i64,
         only_keys: bool,
     ) -> Result<Option<(Place, i64)>> {
-        let size = u64::from(self.packet_size);
+        let size = u64::from(self.file.packet_size);
         let step = PART.div_ceil(size) * size;
         let index = self.indexes[track].as_ref().filter(|_| only_keys);
         let mut hint = index.and_then(|index| index.before(time, self.base.saturating_mul(MS)));
         // With the data packet itself.
-        let mut end = before.0.saturating_add(size).min(self.end);
+        let mut end = before.0.saturating_add(size).min(self.file.end);
         // Parts start where data packets do.
-        end = self.start + (end - self.start.min(end)).div_ceil(size) * size;
-        while end > self.start {
-            let start = end.saturating_sub(step).max(self.start);
-            self.position = start;
+        end = self.file.start + (end - self.file.start.min(end)).div_ceil(size) * size;
+        while end > self.file.start {
+            let start = end.saturating_sub(step).max(self.file.start);
+            self.file.position = start;
             let mut found = None;
             let mut earliest = i64::MAX;
-            while self.position < end {
+            while self.file.position < end {
                 let Some(loaded) = self.load()? else {
                     break;
                 };
@@ -274,13 +278,13 @@ impl<R: Read + Seek> Demuxer<R> {
             // Between the time of the index and this, there is no key.
             if let Some((packet, _)) = hint.filter(|&(_, from)| earliest < from - MIXED) {
                 hint = None;
-                end = end.min(self.start + (u64::from(packet) + 1) * size);
+                end = end.min(self.file.start + (u64::from(packet) + 1) * size);
             }
         }
         Ok(None)
     }
 
-    fn is_key(&self, loaded: &super::Loaded, payload: usize) -> bool {
+    fn is_key(&self, loaded: &Loaded, payload: usize) -> bool {
         let payload = &loaded.payloads[payload];
         let is_video = |track: usize| self.tracks[track].kind() == TrackKind::Video;
         payload.is_key || !self.track_of(payload).is_some_and(is_video)

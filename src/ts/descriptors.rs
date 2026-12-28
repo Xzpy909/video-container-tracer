@@ -96,7 +96,7 @@ fn private_codec(descriptors: &[Descriptor]) -> Codec {
     Codec::Other
 }
 
-fn language(code: &[u8]) -> Option<String> {
+pub(crate) fn language(code: &[u8]) -> Option<String> {
     let is_known = code.iter().all(u8::is_ascii_alphabetic) && code != b"und";
     is_known.then(|| String::from_utf8_lossy(code).to_ascii_lowercase())
 }
