@@ -704,3 +704,7 @@ cargo test --profile fuzz --test fuzz -- --ignored --nocapture
 
 Either of [Apache License, Version 2.0](LICENSE-APACHE) or
 [MIT license](LICENSE-MIT), at your option.
+
+If you pass on video-container-tracer or a program that contains it, please give credit:
+keep the copyright line and the text of the license that you chose. With the Apache
+License, [NOTICE](NOTICE) belongs to it too.
