@@ -194,6 +194,61 @@ fn pictures_in_another_order() {
 }
 
 #[test]
+fn video_from_before_0() {
+    // Some files were made this way to move the sound against the picture.
+    let mut ogg = Ogg::default();
+    ogg.page(1, FIRST, 0, &[&ogm_video(b"DX50")]);
+    ogg.page(2, FIRST, 0, &[&ogm_text()]);
+    ogg.page(2, 0, 0, &[b"\x48\x09Moonforge"]);
+    for (number, kind) in [0u8, 1, 2, 1, 2, 1].into_iter().enumerate() {
+        let flags = if number == 0 { KEY } else { 0 };
+        let data = [flags, 0, 0, 1, 0xb6, kind << 6 | 0x10, 0x60, number as u8];
+        ogg.page(1, 0, number as i64 - 25, &[&data]);
+    }
+    let mut reader = open(ogg.data);
+    let all = packets(&mut reader);
+    let first = times(&all, 0)[0];
+    let shown: Vec<_> = times(&all, 0).iter().map(|time| time - first).collect();
+    assert_eq!(shown, [0, 80, 40, 160, 120, 200]);
+    // The text is a second after the first picture is decoded.
+    assert_eq!(times(&all, 1), [1000]);
+    reader.seek(0).unwrap();
+    assert_eq!(times(&packets(&mut reader), 0), times(&all, 0));
+}
+
+#[test]
+fn positions_of_vorbis_that_move() {
+    let mut clip = open(read("clip.ogv"));
+    let config = clip.tracks()[1].config().unwrap().to_vec();
+    assert!(config[2] < 255);
+    let second = 3 + usize::from(config[1]);
+    let third = second + usize::from(config[2]);
+    clip.select(&[1]);
+    let sound = packets(&mut clip);
+    // One packet in each page, some of which have positions that are 300 samples later.
+    let change = |is_changed: fn(usize) -> bool| {
+        let mut ogg = Ogg::default();
+        ogg.page(1, FIRST, 0, &[&config[3..second]]);
+        ogg.page(1, 0, 0, &[&config[second..third], &config[third..]]);
+        for (number, packet) in sound.iter().enumerate() {
+            let end = packet.time.unwrap() + packet.duration.unwrap();
+            let samples = (end * 48 + MS / 2) / MS;
+            let late = if is_changed(number) { 300 } else { 0 };
+            ogg.page(1, 0, samples + late, &[&packet.data]);
+        }
+        times(&packets(&mut open(ogg.data)), 0)
+    };
+    let before = change(|_| false);
+    assert_eq!(before, times(&sound, 1));
+    // One alone is wrong, but several are right.
+    assert_eq!(change(|number| number == 20), before);
+    let after = change(|number| number >= 20);
+    assert_eq!(after[0], before[0]);
+    let last = before.len() - 1;
+    assert!((6..=7).contains(&(after[last] - before[last])));
+}
+
+#[test]
 fn sound_of_ogm() {
     let mut ogg = Ogg::default();
     // MP2 with 24 ms in each frame of 192 bytes, divided anywhere.
@@ -394,6 +449,22 @@ fn late_stream() {
     assert_eq!(times(&packets, 0), expected);
     assert_eq!(times(&packets, 1), [400]);
     assert_eq!(reader.duration(), Some(800 * MS));
+}
+
+#[test]
+fn late_stream_without_the_end_of_its_header() {
+    let mut ogg = Ogg::default();
+    theora(&mut ogg, 1, 10);
+    ogg.part(2, FIRST, 0, &[255], &[1; 255]);
+    ogg.page(3, FIRST, 0, &[&Ogg::kate("en", 1)]);
+    ogg.page(3, 0, 0, &[&kate_text(400, 40, "Whiplash")]);
+    for number in 10..20 {
+        theora_picture(&mut ogg, 1, number);
+    }
+    let mut reader = open(ogg.data);
+    let packets = packets(&mut reader);
+    assert_eq!(times(&packets, 0).len(), 20);
+    assert_eq!(times(&packets, 1), [400]);
 }
 
 #[test]

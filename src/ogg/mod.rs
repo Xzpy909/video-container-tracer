@@ -425,8 +425,12 @@ impl<R: Read + Seek> Demuxer<R> {
                     let track = stream.track.map(|track| &self.tracks[track]);
                     self.states.push(State::new(stream, track, true));
                 }
-                self.pages.go_to(page.offset);
-                return Ok(true);
+                // The one that starts here is not among them if its header has no end.
+                let is_found = streams.iter().any(|stream| stream.offset == page.offset);
+                if is_found {
+                    self.pages.go_to(page.offset);
+                }
+                return Ok(is_found);
             }
             Found::Link => {}
         }

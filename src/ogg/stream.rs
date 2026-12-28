@@ -29,6 +29,9 @@ pub(super) struct Stream {
     /// How much later the positions of packets are than their start, in units. Some
     /// programs that made OGM wrote their end.
     pub shift: i64,
+    /// Where the first packet of a video is that starts before 0. Only positive numbers
+    /// can be put in order.
+    origin: i64,
     /// Finds the times of pictures if they are not in the order in which they are
     /// shown. What it learned from headers stays after going to another place.
     video: Option<(Video, Clock)>,
@@ -53,6 +56,7 @@ impl Stream {
             headers,
             first: None,
             shift: 0,
+            origin: 0,
             video: contents.layout.video(&contents.track, contents.rate),
         }
     }
@@ -83,6 +87,14 @@ pub(super) fn offset(place: u64) -> u64 {
     place >> 8
 }
 
+/// Makes packets later, or earlier.
+fn move_times(packets: &mut [Packet], by: i64) {
+    for packet in packets {
+        packet.time = packet.time.map(|time| time.saturating_add(by));
+        packet.decode_time = packet.decode_time.map(|time| time.saturating_add(by));
+    }
+}
+
 /// A packet without its time.
 struct Unit {
     data: Vec<u8>,
@@ -107,6 +119,9 @@ pub(super) struct State {
     is_idle: bool,
     /// Whether the position of the last page was before what was expected.
     is_lower: bool,
+    /// How far the position of the last page was from what was expected, if it did not
+    /// count.
+    deviation: i64,
     /// The size of the last block of Vorbis.
     block: Option<u32>,
     /// Divides sound that tells where its frames start.
@@ -135,6 +150,7 @@ impl State {
             is_start,
             is_idle: false,
             is_lower: false,
+            deviation: 0,
             block: None,
             framer,
         }
@@ -244,7 +260,9 @@ impl State {
         self.next = None;
         self.block = None;
         if let Some((video, clock)) = &mut stream.video {
+            let count = packets.len();
             video.finish(clock, packets);
+            move_times(&mut packets[count..], stream.rate.time(stream.origin));
         }
         if let Some(framer) = &mut self.framer {
             framer.end();
@@ -293,6 +311,7 @@ impl State {
         // listening.
         let mut trim = 0;
         let was_lower = std::mem::take(&mut self.is_lower);
+        let before = std::mem::take(&mut self.deviation);
         let start = match position {
             Some(Position::End(end)) => {
                 let is_trimmed = is_sound && is_last;
@@ -306,15 +325,19 @@ impl State {
                         trim = total - end;
                         Some(0)
                     }
-                    // Some programs write positions that are wrong by a packet.
+                    // Some programs write positions that are wrong by a packet, but
+                    // not twice in the same way.
                     (next, Some(expected))
-                        if is_vorbis && end.abs_diff(expected) <= longest.unsigned_abs() =>
+                        if is_vorbis
+                            && end != expected.saturating_add(before)
+                            && end.abs_diff(expected) <= longest.unsigned_abs() =>
                     {
+                        self.deviation = end - expected;
                         next
                     }
                     // Some programs leave out the position of a page. If the next one
                     // is also lower, everything goes on from there.
-                    (Some(next), Some(expected)) if end < expected && !was_lower => {
+                    (Some(next), Some(expected)) if end < expected && !was_lower && before == 0 => {
                         self.is_lower = true;
                         Some(next)
                     }
@@ -341,7 +364,8 @@ impl State {
                 let start = start.saturating_sub(stream.shift);
                 // Packets that last for several units are counted in more than one way,
                 // and the last position is often wrong.
-                let is_near = |next: i64| is_last || start.abs_diff(next) <= last.unsigned_abs();
+                let is_near =
+                    |next: i64| is_last || is_sound && start.abs_diff(next) <= last.unsigned_abs();
                 let next = self.next.filter(|_| stream.is_timed());
                 next.filter(|&next| is_near(next)).or(Some(start))
             }
@@ -361,6 +385,9 @@ impl State {
             stream.first = Some((first, stream.time(first)));
         }
 
+        if is_start && stream.video.is_some() {
+            stream.origin = start.unwrap_or(0).min(0);
+        }
         let mut from = start;
         let count = units.len();
         for (number, (unit, details)) in units.into_iter().zip(all).enumerate() {
@@ -422,7 +449,10 @@ impl State {
                 }
                 self.take_frames(packets);
             } else if let (Some((video, clock)), Some(start)) = (&mut stream.video, start) {
-                video.push(packet, start.max(0) as u64, clock, packets);
+                let count = packets.len();
+                let place = start.saturating_sub(stream.origin).max(0) as u64;
+                video.push(packet, place, clock, packets);
+                move_times(&mut packets[count..], stream.rate.time(stream.origin));
             } else {
                 packets.push(packet);
             }

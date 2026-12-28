@@ -512,8 +512,8 @@ impl Layout {
     }
 
     pub fn position(&self, granule: i64, is_last_hidden: bool) -> Position {
-        // Only Dirac has negative ones.
-        if granule < 0 && *self != Layout::Dirac {
+        // Dirac has negative ones, and in OGM they can move a track against others.
+        if granule < 0 && !matches!(self, Layout::Dirac | Layout::Ogm(_)) {
             return Position::None;
         }
         match self {

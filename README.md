@@ -11,7 +11,7 @@ AVI, FLV, ASF (WMV and WMA) and Ogg (OGV and OGM). It is written from the public
 (ITU-T H.222.0), ETSI EN 300 468, the AVI RIFF File Reference and the OpenDML
 extensions, Adobe's specification of FLV, Enhanced RTMP, the
 Advanced Systems Format Specification, RFC 3533 for Ogg, and those of the codecs.
-OGM never had one, so that part follows the files of ogmtools.
+OGM never had one, so that part follows real files and those of ogmtools.
 
 ## What works
 
@@ -174,11 +174,12 @@ ASF was tried with 201 public files from the web. 79 of these were only the firs
 finds the right places. None of these files has DRM or WMV 9 with B-frames, which were
 only tested with small files made by hand. The same goes for sound that was mixed up.
 
-Ogg was tried with 104 public files, many of them only the first 5 MB. All whole
-packets are the same as in FFmpeg, and seeking finds the right places. No public OGM
-files, or real ones with Kate or Dirac, were found. OGM was tested with files of
-ogmtools, Kate with one of libkate, and Dirac, the first version of OGM and the
-Skeleton's languages with files made by hand.
+Ogg was tried with 234 public files, many of them only the first 5 or 6 MB. 17 of these
+are OGM, and 3 are of its first version. The packets are the same as in FFmpeg, or in
+mkvmerge where FFmpeg fails, except where this library divides or joins pictures as in
+AVI. Two files are damaged so much that nothing reads them. Seeking finds the right
+places. No real files with Dirac or Kate were found: Kate was tested with one of libkate,
+and Dirac and the Skeleton's languages with files made by hand.
 
 Everything else was so far only tested with files made by FFmpeg or by hand, and not
 with real discs, broadcasts, old AVI files or FLV files of websites. For DVDs and Video CDs, files made by
