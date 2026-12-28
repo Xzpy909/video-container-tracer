@@ -1245,3 +1245,137 @@ fn mxf_matches_ffmpeg() {
         seek_everywhere(name, &mut reader, &all, 3000);
     }
 }
+
+/// Compares a NUT or Y4M file with what ffprobe reads.
+fn compare_raw(name: &str, options: &str, codecs: &[Codec]) {
+    let (data, list, _) = make(name, 4, options);
+    let mut reader = open(data);
+    let is_nut = name.ends_with(".nut");
+    let format = if is_nut { Format::Nut } else { Format::Y4m };
+    assert_eq!(reader.format(), format, "{name}");
+    let duration = reader.duration().unwrap();
+    assert!(
+        (duration - 4_000_000_000).abs() < 100_000_000,
+        "{name}: {duration}"
+    );
+    let packets = packets(&mut reader);
+    let found: Vec<_> = reader.tracks().iter().map(|track| track.codec()).collect();
+    assert_eq!(found, codecs, "{name}");
+    let theirs = list
+        .lines()
+        .map(|line| line.split(',').collect::<Vec<_>>())
+        // FFmpeg writes an empty one after the end of FLAC.
+        .filter(|fields| fields[3] != "0");
+    let theirs: Vec<_> = theirs.collect();
+    // In nanoseconds. The first time in the file counts as 0.
+    let time = |fields: &[&str]| {
+        let track = &reader.tracks()[fields[0].parse::<usize>().unwrap()];
+        let rate = match track.audio() {
+            Some(audio) => audio.sample_rate,
+            None if is_nut => 51200,
+            None => 25,
+        };
+        fields[1].parse::<i128>().unwrap() * 1_000_000_000 / i128::from(rate)
+    };
+    let first = theirs.iter().map(|fields| time(fields)).min().unwrap();
+    for (index, track) in reader.tracks().iter().enumerate() {
+        if let Some(info) = track.video() {
+            assert_eq!((info.width, info.height), (352, 288), "{name}");
+        }
+        let ours: Vec<_> = packets.iter().filter(|p| p.track == index).collect();
+        let theirs = theirs
+            .iter()
+            .filter(|fields| fields[0] == index.to_string());
+        let theirs: Vec<_> = theirs.collect();
+        println!("{name}: {:?}, {} packets", track.codec(), ours.len());
+        assert_eq!(ours.len(), theirs.len(), "{name}: track {index}");
+        for (packet, fields) in ours.iter().zip(theirs) {
+            let difference = i128::from(packet.time.unwrap()) + first - time(fields);
+            assert!(difference.abs() <= 2, "{name}: {fields:?} {difference}");
+            assert_eq!(packet.is_key, fields[4].starts_with('K'), "{name}");
+            assert!(!packet.is_damaged, "{name}");
+            assert_eq!(packet.data.len().to_string(), fields[3], "{name}");
+            let hash = format!("CRC32:{:08x}", crc32(&packet.data));
+            assert_eq!(hash, fields[5], "{name}: {fields:?}");
+        }
+    }
+    if reader.tracks()[0].kind() == TrackKind::Video {
+        seek_everywhere(name, &mut reader, &packets, 4000);
+    }
+}
+
+#[test]
+#[ignore = "needs FFmpeg"]
+fn nut_matches_ffmpeg() {
+    use Codec::*;
+    let h264 = format!("{X264} {AAC}");
+    let pipe = format!("{h264} -syncpoints none -strict -2");
+    let late = format!("{h264} -output_ts_offset 1000");
+    for (name, options, codecs) in [
+        ("h264.nut", h264.as_str(), &[H264, Aac][..]),
+        ("pipe.nut", &pipe, &[H264, Aac]),
+        ("late.nut", &late, &[H264, Aac]),
+        (
+            "hevc.nut",
+            "-c:v libx265 -preset ultrafast -x265-params log-level=error -c:a libopus",
+            &[Hevc, Opus],
+        ),
+        (
+            "mpeg4.nut",
+            "-c:v mpeg4 -g 25 -bf 2 -c:a libmp3lame",
+            &[Mpeg4Video, Mp3],
+        ),
+        (
+            "mpeg2.nut",
+            "-c:v mpeg2video -g 15 -bf 2 -c:a mp2 -write_index 0",
+            &[Mpeg2Video, Mp3],
+        ),
+        ("mpeg1.nut", "-c:v mpeg1video -c:a ac3", &[Mpeg1Video, Ac3]),
+        (
+            "theora.nut",
+            "-c:v libtheora -c:a libvorbis",
+            &[Theora, Vorbis],
+        ),
+        ("ffv1.nut", "-c:v ffv1 -c:a flac", &[Ffv1, Flac]),
+        (
+            "vp9.nut",
+            "-c:v libvpx-vp9 -deadline realtime -cpu-used 8 -c:a pcm_s24be",
+            &[Vp9, Pcm],
+        ),
+        (
+            "raw.nut",
+            "-c:v rawvideo -pix_fmt yuv422p10 -t 4 -c:a pcm_s16le",
+            &[Uncompressed, Pcm],
+        ),
+        (
+            "mjpeg.nut",
+            "-c:v mjpeg -pix_fmt yuvj420p -c:a pcm_alaw",
+            &[Mjpeg, ALaw],
+        ),
+    ] {
+        compare_raw(name, options, codecs);
+    }
+}
+
+#[test]
+#[ignore = "needs FFmpeg"]
+fn y4m_matches_ffmpeg() {
+    for layout in [
+        "yuv420p",
+        "yuv411p",
+        "yuv422p",
+        "yuv444p",
+        "yuva444p",
+        "gray",
+        "gray10",
+        "gray16",
+        "yuv420p9",
+        "yuv422p10",
+        "yuv444p12",
+        "yuv420p14",
+        "yuv444p16",
+    ] {
+        let options = format!("-map 0:v -strict -1 -pix_fmt {layout}");
+        compare_raw(&format!("{layout}.y4m"), &options, &[Codec::Uncompressed]);
+    }
+}

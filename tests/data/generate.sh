@@ -47,6 +47,10 @@ make clip.mxf -map 0 -map 1 -map 1 -c:v mpeg2video -b:v 60k -g 12 -bf 2 \
     -flags +ildct+ilme -aspect 16:9 -c:a pcm_s16le -ac 1 -t 0.6
 # As from Windows Media Center.
 make clip.wtv -c:v mpeg2video -b:v 60k -g 12 -bf 2 -c:a mp2 -ac 1 -b:a 32k
+# NUT with B-frames, and uncompressed pictures.
+make clip.nut -c:v mpeg4 -b:v 60k -g 12 -bf 2 -c:a libmp3lame -ac 1 -b:a 32k \
+    -metadata:s:a language=fre -metadata:s:a title=Moonforge
+make clip.y4m -map 0 -c:v wrapped_avframe -pix_fmt yuv411p -aspect 16:9 -t 0.2
 # OGM with Xvid, MP3 and text, which needs ogmmerge of ogmtools.
 ffmpeg -v error -y -f lavfi -i testsrc2=size=64x48:rate=25:duration=2 \
     -f lavfi -i sine=frequency=440:sample_rate=48000:duration=2 -fflags +bitexact \

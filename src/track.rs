@@ -150,6 +150,13 @@ pub enum Codec {
     /// MXF, [`Track::fourcc`] is there for common formats, such as `UYVY`, and for
     /// RGB the [configuration](Track::config) has pairs of bytes for the parts of a
     /// pixel: a letter, such as `R`, and the number of bits.
+    ///
+    /// In NUT and Y4M, [`Track::fourcc`] tells how the pixels are stored. Next to common
+    /// ones such as `I420` and `422P`, there are those of NUT: `Y`, the number of planes
+    /// as a digit, how often to halve the width of the colors times 10 plus the same for
+    /// their height, and the number of bits. The other way round, each sample has its most
+    /// significant byte first. In Y4M, the [configuration](Track::config) is the first
+    /// line of the file, which has more details.
     Uncompressed,
     /// Bink of version 1.x. [`Track::fourcc`] has the version, such as `BIKi`. The
     /// [configuration](Track::config) is the flags from the header, in 32 bits with the
@@ -283,6 +290,11 @@ pub enum Codec {
     /// In OGM, it is known how long, but not how the letters are coded. Often that
     /// is as it was usual on Windows in the country. There can be tags as in SRT.
     Text,
+    /// Lines of SSA and ASS. In NUT, packets are mostly as in Matroska: the number of the
+    /// line, and then its fields without the times. In old files, they are whole lines, from
+    /// `Dialogue:` on. The [configuration](Track::config) is
+    /// what comes before the lines in a file.
+    Ssa,
     /// Kate, which has text with styles and pictures. The
     /// [configuration](Track::config) has all headers, as for Theora.
     Kate,
@@ -322,7 +334,7 @@ impl Codec {
             | Nellymoser | FlashAdpcm | ALaw | MuLaw | Ra144 | Ra288 | Cook | Sipr | Atrac3
             | Ralf | BinkAudioDct | BinkAudioRdft | SmackerAudio => TrackKind::Audio,
             Pgs | TextSt | DvbSubtitle | Teletext | DvdSubtitle | SvcdSubtitle | CvdSubtitle
-            | Xsub | SubtitleFile | Text | Kate | Cea608 | Cea708 => TrackKind::Subtitle,
+            | Xsub | SubtitleFile | Text | Ssa | Kate | Cea608 | Cea708 => TrackKind::Subtitle,
             Vbi | Ancillary | Other => TrackKind::Other,
         }
     }
@@ -412,7 +424,7 @@ pub struct Descriptor {
 
 impl Track {
     /// The number of the track in the file. For MPEG-TS this is the PID, and
-    /// for AVI, ASF, RealMedia, MXF, WTV and DVR-MS the number of the stream. Two
+    /// for AVI, ASF, RealMedia, MXF, WTV, DVR-MS and NUT the number of the stream. Two
     /// tracks have the same one if they are mixed, as TrueHD and AC-3 are on
     /// Blu-ray discs, and both kinds of captions in WTV and DVR-MS.
     ///
@@ -458,13 +470,14 @@ impl Track {
     /// The four letters that stand for the codec of a video track in AVI, OGM, ASF,
     /// WTV or DVR-MS, such as `DX50`, or of a track in FLV with Enhanced RTMP, such as
     /// `hvc1`, or in RealMedia, such as `cook`. For Bink and Smacker, it is the start of
-    /// the file, which has the version.
+    /// the file, which has the version. In NUT all kinds of tracks can have them, and those
+    /// for uncompressed contents have numbers among them.
     pub fn fourcc(&self) -> Option<[u8; 4]> {
         self.fourcc
     }
 
-    /// The number that stands for the codec of an audio track in AVI, OGM, ASF, WTV or
-    /// DVR-MS (`wFormatTag`), such as 0x55 for MP3.
+    /// The number that stands for the codec of an audio track in AVI, OGM, ASF, WTV,
+    /// DVR-MS or NUT (`wFormatTag`), such as 0x55 for MP3.
     pub fn format_tag(&self) -> Option<u16> {
         self.format_tag
     }
