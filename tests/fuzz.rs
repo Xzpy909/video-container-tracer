@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use std::{env, fs, panic, thread};
 
-use common::{Stream, mp2, pes, pes_with_extension};
+use common::{Avi, AviIndex, Stream, mp2, pes, pes_with_extension};
 use video_container_tracer::{Error, Reader};
 
 struct Random(u64);
@@ -36,7 +36,7 @@ impl Random {
 /// The start of each clip, and streams whose contents are damaged before they
 /// are put into packets.
 fn clips() -> Vec<Vec<u8>> {
-    let names = ["clip.ts", "mpeg2.ts", "clip.m2ts"];
+    let names = ["clip.ts", "mpeg2.ts", "clip.m2ts", "clip.avi"];
     let clips = names.map(|name| fs::read(format!("tests/data/{name}")).unwrap());
     clips
         .map(|clip| clip[..clip.len().min(192 * 200)].to_vec())
@@ -93,6 +93,56 @@ fn made_up(random: &mut Random) -> Vec<u8> {
         .collect()
 }
 
+/// AVI with all kinds of streams and indexes.
+fn made_up_avi(random: &mut Random) -> Vec<u8> {
+    const FOURCCS: [&[u8; 4]; 9] = [
+        b"DX50", b"DIV3", b"H264", b"avc1", b"MPG2", b"WMV3", b"DXSB", b"MJPG", b"????",
+    ];
+    const TAGS: [u16; 6] = [1, 0x55, 0xff, 0x2000, 0x2001, 2];
+    const STARTS: [&[u8]; 9] = [
+        &[0, 0, 1, 0xb6, 0x10],
+        &[0, 0, 1, 0xb6, 0x90],
+        &[0, 0, 1, 0x20, 0, 0x84],
+        &[0, 0, 0, 1, 0x67, 66],
+        &[0, 0, 1, 0, 0, 8],
+        &[0xff, 0xfd, 0x14, 0xc0],
+        &[0x0b, 0x77],
+        b"[00:00:01.000-00:00:02.500]",
+        b"GAB2\0\x02\0\x02\0\0\0a\0\x04\0\x01\0\0\0",
+    ];
+    let mut avi = Avi::default();
+    let count = 1 + random.below(3);
+    for _ in 0..count {
+        let config = [1, 66, 0, 10, 0xff, 0xe1, 0, 1, 0x67, 1, 0, 1, 0x68];
+        match random.below(5) {
+            0 | 1 => avi.video(FOURCCS[random.below(FOURCCS.len())], &config),
+            2 => avi.stream(b"txts", [1, 25], 0, &[]),
+            _ => {
+                let mut format = TAGS[random.below(TAGS.len())].to_le_bytes().to_vec();
+                format.extend([1, 0, 0x40, 0x1f, 0, 0, 0x80, 0x3e, 0, 0, 2, 0, 16, 0]);
+                let size = random.below(3) as u32;
+                avi.stream(b"auds", [1, 25 << (size * 5)], size, &format);
+            }
+        }
+    }
+    for _ in 0..random.below(60) {
+        let mut data = Vec::new();
+        for _ in 0..random.below(4) {
+            data.extend(STARTS[random.below(STARTS.len())]);
+            data.extend((0..random.below(60)).map(|_| random.below(256) as u8));
+        }
+        let id = [b'0', b'0' + random.below(count) as u8, b'd', b'c'];
+        avi.add(&id, &data, random.below(4) == 0);
+    }
+    let indexes = [
+        AviIndex::None,
+        AviIndex::Old,
+        AviIndex::OldAbsolute,
+        AviIndex::OpenDml,
+    ];
+    avi.write(indexes[random.below(4)])
+}
+
 fn damage(random: &mut Random, data: &mut Vec<u8>) {
     let end = match random.below(3) {
         0 => data.len().min(1000),
@@ -134,8 +184,9 @@ fn read_some(random: &mut Random, data: Vec<u8>) {
             assert!(!packet.data.is_empty());
             total += packet.data.len();
         }
-        // Every byte is only used once.
-        assert!(total <= size);
+        // Every byte is only used once. Start codes can be longer than what was
+        // there before.
+        assert!(total <= size * 4);
         if random.below(2) == 0 {
             reader.select(&[random.below(reader.tracks().len())]);
         }
@@ -145,8 +196,9 @@ fn read_some(random: &mut Random, data: Vec<u8>) {
 
 fn round(seed: u64, clips: &[Vec<u8>]) -> Duration {
     let mut random = Random::new(seed);
-    let mut data = match random.below(2 * clips.len()) {
+    let mut data = match random.below(3 * clips.len()) {
         index if index < clips.len() => clips[index].clone(),
+        index if index < 2 * clips.len() => made_up_avi(&mut random),
         _ => made_up(&mut random),
     };
     for _ in 0..random.below(8) {

@@ -174,6 +174,7 @@ pub(crate) fn track(entry: &StreamEntry, program: u16, is_bluray: bool) -> Track
         is_encrypted: false,
         subtitle_pages,
         descriptors: descriptors.clone(),
+        ..Track::default()
     }
 }
 

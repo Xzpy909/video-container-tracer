@@ -24,6 +24,8 @@ make clip.ts $h264 -c:a aac -b:a 24k -metadata:s:a language=fre \
 # Interlaced MPEG-2, and MP2.
 make mpeg2.ts -c:v mpeg2video -b:v 60k -g 12 -bf 2 -flags +ildct+ilme \
     -aspect 16:9 -c:a mp2 -ac 1 -b:a 32k
+# MPEG-4 with B-frames and MP3, as in many AVI files.
+make clip.avi -c:v mpeg4 -vtag DX50 -b:v 60k -g 12 -bf 2 -c:a libmp3lame -ac 1 -b:a 32k
 # As on a Blu-ray disc: AC-3 and uncompressed sound.
 make clip.m2ts $h264 -map 0 -map 1 -map 1 -mpegts_m2ts_mode 1 -c:a:0 ac3 -b:a:0 96k \
     -c:a:1 pcm_bluray -ac:a:1 1 -t 0.6

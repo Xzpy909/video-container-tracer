@@ -14,16 +14,20 @@ mod video;
 use std::collections::VecDeque;
 
 use crate::{AudioInfo, Codec, TrackKind, VideoInfo};
+pub(crate) use mpeg::reduced;
 use sound::SoundFramer;
 use units::UnitFramer;
 use video::VideoFramer;
+pub(crate) use video::{Pictures, StoredPicture};
 
 /// A place where the container tells the time.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Mark {
-    /// In units of 1/90000 seconds.
+    /// In the units of the container.
     pub presentation: Option<u64>,
     pub decoding: Option<u64>,
+    /// How many bytes after the mark something starts that gets it.
+    pub distance: u64,
     /// Whether the container says that decoding can start here.
     pub is_random_access: bool,
     /// Where it is in the file.
@@ -33,9 +37,12 @@ pub(crate) struct Mark {
 /// A picture, a frame of sound or something else.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Frame {
-    /// In units of 1/90000 seconds.
+    /// In the units of the container.
     pub presentation: Option<u64>,
     pub decoding: Option<u64>,
+    /// How many bytes after the place of `presentation` the frame starts. For
+    /// those with `delay`, that is for the frame that they count from.
+    pub distance: u64,
     /// How much later than `presentation` it starts, in nanoseconds.
     pub delay: i64,
     pub duration: Option<i64>,
@@ -52,6 +59,7 @@ impl Frame {
         Frame {
             presentation: mark.presentation,
             decoding: mark.decoding,
+            distance: mark.distance,
             offset: mark.offset,
             data,
             ..Frame::default()
@@ -117,7 +125,10 @@ impl Buffer {
             if at > position {
                 break;
             }
-            found = mark;
+            found = Mark {
+                distance: position - at,
+                ..mark
+            };
             self.offset = mark.offset;
             self.marks.pop_front();
         }

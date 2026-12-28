@@ -157,3 +157,161 @@ pub fn mp2(content: u8) -> Vec<u8> {
     frame[..4].copy_from_slice(&[0xff, 0xfd, 0x14, 0xc0]);
     frame
 }
+
+/// A chunk of AVI, padded to an even size.
+pub fn chunk(id: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut out = id.to_vec();
+    out.extend((data.len() as u32).to_le_bytes());
+    out.extend(data);
+    out.resize(out.len().next_multiple_of(2), 0);
+    out
+}
+
+fn list(id: &[u8; 4], kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    chunk(id, &[kind, data].concat())
+}
+
+/// Which index an AVI file gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AviIndex {
+    None,
+    /// `idx1` with places from `movi` on.
+    Old,
+    /// `idx1` with places from the start of the file on.
+    OldAbsolute,
+    /// OpenDML, with several parts of the file.
+    OpenDml,
+}
+
+/// An AVI file that is being written.
+#[derive(Default)]
+pub struct Avi {
+    /// The contents of `strl`, without the index.
+    streams: Vec<Vec<u8>>,
+    /// Identifier, contents, and whether it is a key.
+    chunks: Vec<([u8; 4], Vec<u8>, bool)>,
+}
+
+impl Avi {
+    /// Adds a stream whose units last `scale / rate` seconds.
+    pub fn stream(&mut self, kind: &[u8; 4], time: [u32; 2], size: u32, format: &[u8]) {
+        let mut header = kind.to_vec();
+        header.extend([0; 16]);
+        header.extend(time.iter().flat_map(|number| number.to_le_bytes()));
+        header.extend([0; 4]);
+        header.extend(1u32.to_le_bytes());
+        header.extend([0; 8]);
+        header.extend(size.to_le_bytes());
+        header.extend([0; 8]);
+        let data = [chunk(b"strh", &header), chunk(b"strf", format)].concat();
+        self.streams.push(data);
+    }
+
+    /// 25 pictures per second.
+    pub fn video(&mut self, fourcc: &[u8; 4], extra: &[u8]) {
+        let mut format = 40u32.to_le_bytes().to_vec();
+        format.extend(64u32.to_le_bytes());
+        format.extend(48u32.to_le_bytes());
+        format.extend([1, 0, 24, 0]);
+        format.extend(fourcc);
+        format.extend([0; 20]);
+        format.extend(extra);
+        self.stream(b"vids", [1, 25], 0, &format);
+    }
+
+    /// 8000 samples per second with 16 bits.
+    pub fn pcm(&mut self) {
+        let format = [1, 0, 1, 0, 0x40, 0x1f, 0, 0, 0x80, 0x3e, 0, 0, 2, 0, 16, 0];
+        self.stream(b"auds", [1, 8000], 2, &format);
+    }
+
+    /// Adds something to the headers of the last stream.
+    pub fn header(&mut self, id: &[u8; 4], data: &[u8]) {
+        self.streams.last_mut().unwrap().extend(chunk(id, data));
+    }
+
+    pub fn add(&mut self, id: &[u8; 4], data: &[u8], is_key: bool) {
+        self.chunks.push((*id, data.to_vec(), is_key));
+    }
+
+    pub fn write(&self, index: AviIndex) -> Vec<u8> {
+        let is_large = index == AviIndex::OpenDml;
+        let size = if is_large {
+            self.chunks.len().div_ceil(3)
+        } else {
+            self.chunks.len()
+        };
+        let mut parts: Vec<_> = self.chunks.chunks(size.max(1)).collect();
+        if parts.is_empty() {
+            parts.push(&[]);
+        }
+        // Where the parts of the index are is not known at first.
+        let mut places = vec![vec![0u64; parts.len()]; self.streams.len()];
+        loop {
+            let mut found = places.clone();
+            let mut headers = chunk(b"avih", &[0; 56]);
+            for (number, stream) in self.streams.iter().enumerate() {
+                let mut data = stream.clone();
+                if is_large {
+                    let mut super_index = vec![4, 0, 0, 0];
+                    super_index.extend((parts.len() as u32).to_le_bytes());
+                    super_index.extend([0; 16]);
+                    for place in &places[number] {
+                        super_index.extend(place.to_le_bytes());
+                        super_index.extend([0; 8]);
+                    }
+                    data.extend(chunk(b"indx", &super_index));
+                }
+                headers.extend(list(b"LIST", b"strl", &data));
+            }
+            let mut out = Vec::new();
+            for (number, part) in parts.iter().enumerate() {
+                let start = out.len() + 12;
+                let headers = match number {
+                    0 => list(b"LIST", b"hdrl", &headers),
+                    _ => Vec::new(),
+                };
+                let base = start + headers.len() + 8;
+                let mut movi = Vec::new();
+                let mut old = Vec::new();
+                let mut new = vec![Vec::new(); self.streams.len()];
+                for (id, data, is_key) in *part {
+                    let at = movi.len() + 4;
+                    let stream = usize::from(id[1] - b'0');
+                    let size = data.len() as u32;
+                    old.extend(id);
+                    old.extend((u32::from(*is_key) << 4).to_le_bytes());
+                    let absolute = index == AviIndex::OldAbsolute;
+                    let place = if absolute { base + at } else { at };
+                    old.extend((place as u32).to_le_bytes());
+                    old.extend(size.to_le_bytes());
+                    new[stream].extend((at as u32 + 8).to_le_bytes());
+                    new[stream].extend((size | u32::from(!is_key) << 31).to_le_bytes());
+                    movi.extend(chunk(id, data));
+                }
+                if is_large {
+                    for (stream, entries) in new.iter().enumerate() {
+                        found[stream][number] = (base + 4 + movi.len()) as u64;
+                        let mut data = vec![2, 0, 0, 1];
+                        data.extend((entries.len() as u32 / 8).to_le_bytes());
+                        data.extend([0; 4]);
+                        data.extend((base as u64).to_le_bytes());
+                        data.extend([0; 4]);
+                        data.extend(entries);
+                        movi.extend(chunk(&[b'i', b'x', b'0', b'0' + stream as u8], &data));
+                    }
+                }
+                let mut data = [headers, list(b"LIST", b"movi", &movi)].concat();
+                if matches!(index, AviIndex::Old | AviIndex::OldAbsolute) {
+                    data.extend(chunk(b"idx1", &old));
+                }
+                let kind = if number == 0 { b"AVI " } else { b"AVIX" };
+                out.extend(list(b"RIFF", kind, &data));
+            }
+            if found == places {
+                return out;
+            }
+            places = found;
+        }
+    }
+}

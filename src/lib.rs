@@ -3,9 +3,14 @@
 //! [`Reader`] finds the tracks of a file and gives their pictures, sound and
 //! subtitles to a decoder. It does not decode anything itself.
 //!
-//! The formats are MPEG transport streams, as in broadcasts (`.ts`) and on
-//! Blu-ray discs and AVCHD cameras (`.m2ts`, `.mts`). It is written from the
-//! public specifications: ISO/IEC 13818-1 (ITU-T H.222.0), ETSI EN 300 468, and
+//! The formats are:
+//!
+//! - MPEG transport streams, as in broadcasts (`.ts`) and on Blu-ray discs and
+//!   AVCHD cameras (`.m2ts`, `.mts`)
+//! - AVI, also with the extensions of OpenDML and DivX (`.avi`, `.divx`)
+//!
+//! It is written from the public specifications: ISO/IEC 13818-1 (ITU-T H.222.0),
+//! ETSI EN 300 468, the AVI RIFF File Reference and the OpenDML extensions, and
 //! those of the codecs, as far as they tell where a picture or a frame of sound
 //! starts and ends.
 //!
@@ -33,6 +38,7 @@
 //! # }
 //! ```
 
+mod avi;
 mod bits;
 mod error;
 mod frames;
@@ -41,6 +47,7 @@ mod reader;
 mod source;
 mod track;
 mod ts;
+mod windows;
 
 pub use error::{Error, Result};
 pub use reader::{Format, Packet, Program, Reader};
