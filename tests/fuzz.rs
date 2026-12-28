@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use std::{env, fs, panic, thread};
 
-use common::{Asf, Avi, AviIndex, Flv, ProgramStream, Stream, mp2, pes, pes_with_extension};
+use common::{Asf, Avi, AviIndex, Flv, ProgramStream, Rm, Stream, mp2, pes, pes_with_extension};
 use video_container_tracer::{Codec, Error, Reader};
 
 struct Random(u64);
@@ -46,6 +46,7 @@ fn clips() -> Vec<Vec<u8>> {
         "clip.flv",
         "flash.flv",
         "clip.wmv",
+        "clip.rm",
     ];
     let clips = names.map(|name| fs::read(format!("tests/data/{name}")).unwrap());
     clips
@@ -315,6 +316,75 @@ fn made_up_asf(random: &mut Random) -> Vec<u8> {
     asf.write(random.below(4000) as u64)
 }
 
+/// RealMedia with all kinds of streams, and files with only sound.
+fn made_up_rm(random: &mut Random) -> Vec<u8> {
+    const FOURCCS: [&[u8; 4]; 5] = [b"RV10", b"RV20", b"RV30", b"RV40", b"????"];
+    const SOUNDS: [(&[u8; 4], &[u8; 4], [u16; 3]); 10] = [
+        (b"cook", b"genr", [4, 60, 20]),
+        (b"atrc", b"genr", [3, 40, 20]),
+        (b"sipr", b"sipr", [6, 232, 29]),
+        (b"28_8", b"Int4", [4, 76, 38]),
+        (b"lpcJ", b"Int0", [1, 40, 20]),
+        (b"dnet", b"Int0", [1, 40, 0]),
+        (b"raac", b"vbrs", [1, 40, 0]),
+        (b"racp", b"vbrf", [1, 40, 0]),
+        (b"????", b"genr", [2, 40, 20]),
+        (b"????", b"????", [0, 0, 0]),
+    ];
+    const STARTS: [&[u8]; 9] = [
+        &[0x40, 1],
+        &[0x40, 1, 0x60, 0, 0, 0],
+        &[0xc0, 0x40, 30, 0x40, 90, 1],
+        &[0, 1, 0, 0, 0, 90, 0x40, 0, 1],
+        &[0, 2, 0x40, 90, 0x40, 30, 1],
+        &[0x80, 3, 0x40, 90, 0x40, 30, 1],
+        &[0, 0x20, 0, 10, 0, 20],
+        &[0x77, 0x0b, 0, 0, 0x40, 0x14],
+        &[],
+    ];
+    let sound = |random: &mut Random| {
+        let (fourcc, order, sizes) = SOUNDS[random.below(SOUNDS.len())];
+        Rm::sound(fourcc, order, sizes, &[2, 0x15, 0x90, 0, 1, 0, 0, 20])
+    };
+    if random.below(6) == 0 {
+        let mut data = sound(random);
+        data.extend((0..random.below(3000)).map(|_| random.below(256) as u8));
+        return data;
+    }
+    let mut rm = Rm::default();
+    let count = 1 + random.below(3);
+    for number in 0..count as u16 {
+        let is_video = random.below(2) == 0;
+        let header = |random: &mut Random| match is_video {
+            true => Rm::video(FOURCCS[random.below(FOURCCS.len())]),
+            false => sound(random),
+        };
+        let contents = match random.below(3) {
+            0 => {
+                let headers = [header(random), header(random)];
+                Rm::several(&[0, 0, 1, 1], &headers)
+            }
+            _ => header(random),
+        };
+        let kinds = ["video/x-pn-realvideo", "audio/x-pn-realaudio", "event/x"];
+        rm.stream(number, kinds[random.below(kinds.len())], &contents);
+    }
+    let mut time = 0;
+    for _ in 0..=random.below(80) {
+        let mut data = STARTS[random.below(STARTS.len())].to_vec();
+        data.extend((0..random.below(100)).map(|_| random.below(256) as u8));
+        time = [time + 40, time + 40, time + 40, 0, u32::MAX - 40][random.below(5)];
+        let stream = random.below(count) as u16;
+        match random.below(16) {
+            0 => rm.part(),
+            index if index < 6 => rm.add_with_rule(stream, time, random.below(5) as u16, &data),
+            _ => rm.add(stream, time, random.below(4) == 0, &data),
+        }
+        time = time.min(u32::MAX - 40);
+    }
+    rm.write()
+}
+
 fn damage(random: &mut Random, data: &mut Vec<u8>) {
     let end = match random.below(3) {
         0 => data.len().min(1000),
@@ -371,12 +441,13 @@ fn read_some(random: &mut Random, data: Vec<u8>) {
 
 fn round(seed: u64, clips: &[Vec<u8>]) -> Duration {
     let mut random = Random::new(seed);
-    let mut data = match random.below(6 * clips.len()) {
+    let mut data = match random.below(7 * clips.len()) {
         index if index < clips.len() => clips[index].clone(),
         index if index < 2 * clips.len() => made_up_program(&mut random),
         index if index < 3 * clips.len() => made_up_avi(&mut random),
         index if index < 4 * clips.len() => made_up_flv(&mut random),
         index if index < 5 * clips.len() => made_up_asf(&mut random),
+        index if index < 6 * clips.len() => made_up_rm(&mut random),
         _ => made_up(&mut random),
     };
     for _ in 0..random.below(8) {
