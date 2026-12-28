@@ -102,6 +102,14 @@ pub enum Codec {
     /// Motion JPEG. The Huffman tables can be missing, and are the usual ones
     /// then.
     Mjpeg,
+    /// Theora. The [configuration](Track::config) is as in Matroska: the number of
+    /// headers minus 1, the sizes of all but the last one, each as bytes of 255 and
+    /// a smaller one that are added up, and then the headers. The same goes for
+    /// Vorbis and Kate.
+    Theora,
+    /// Dirac, also known as VC-2. The [configuration](Track::config) is the first
+    /// sequence header.
+    Dirac,
     /// DV. The packets can contain sound too.
     Dv,
     /// Uncompressed pictures. [`Track::windows_format`] has the details.
@@ -139,7 +147,9 @@ pub enum Codec {
     /// FLAC. The [configuration](Track::config) is the start of a FLAC file, with
     /// `STREAMINFO`.
     Flac,
-    #[allow(missing_docs)]
+    /// Vorbis. The [configuration](Track::config) has three headers, as for Theora.
+    Vorbis,
+    /// Speex. In Ogg, the [configuration](Track::config) is its header.
     Speex,
     /// Nellymoser Asao in FLV.
     Nellymoser,
@@ -181,8 +191,13 @@ pub enum Codec {
     /// A whole subtitle file, such as SRT or SSA, in a single packet. It has the
     /// times. After each [seek](crate::Reader::seek), the packet comes again.
     SubtitleFile,
-    /// Text in UTF-8. The file does not tell how long to show it.
+    /// Text. In FLV it is in UTF-8, and the file does not tell how long to show it.
+    /// In OGM, it is known how long, but not how the letters are coded. Often that
+    /// is as it was usual on Windows in the country. There can be tags as in SRT.
     Text,
+    /// Kate, which has text with styles and pictures. The
+    /// [configuration](Track::config) has all headers, as for Theora.
+    Kate,
     /// Everything else. [`Track::stream_type`] and [`Track::descriptors`], or
     /// [`Track::fourcc`] and [`Track::format_tag`], tell more.
     #[default]
@@ -195,14 +210,13 @@ impl Codec {
         match self {
             H264 | H264Mvc | Hevc | Vvc | Av1 | Mpeg1Video | Mpeg2Video | Mpeg4Video | Vc1
             | MsMpeg4V1 | MsMpeg4V2 | MsMpeg4V3 | Wmv1 | Wmv2 | Wmv3 | H263 | Vp8 | Vp9 | Mjpeg
-            | Dv | Uncompressed | SorensonH263 | Vp6 | Vp6Alpha | ScreenVideo | ScreenVideo2 => {
-                TrackKind::Video
-            }
+            | Dv | Theora | Dirac | Uncompressed | SorensonH263 | Vp6 | Vp6Alpha | ScreenVideo
+            | ScreenVideo2 => TrackKind::Video,
             Aac | AacLatm | Mp3 | Ac3 | Eac3 | Ac4 | Dts | TrueHd | Opus | Pcm | Smpte302
-            | Wma1 | Wma2 | WmaPro | WmaLossless | WmaVoice | Flac | Speex | Nellymoser
-            | FlashAdpcm | ALaw | MuLaw => TrackKind::Audio,
+            | Wma1 | Wma2 | WmaPro | WmaLossless | WmaVoice | Flac | Vorbis | Speex
+            | Nellymoser | FlashAdpcm | ALaw | MuLaw => TrackKind::Audio,
             Pgs | TextSt | DvbSubtitle | Teletext | DvdSubtitle | SvcdSubtitle | CvdSubtitle
-            | Xsub | SubtitleFile | Text => TrackKind::Subtitle,
+            | Xsub | SubtitleFile | Text | Kate => TrackKind::Subtitle,
             Other => TrackKind::Other,
         }
     }
@@ -301,6 +315,8 @@ impl Track {
     /// `0xbd80` for the first AC-3 track of a DVD and `0xbd20` for its first
     /// subtitles.
     ///
+    /// For Ogg it is the serial number, which is random in most files.
+    ///
     /// For FLV it is 8 for sound, 9 for video and 18 for text. If the track has a
     /// number other than 0, that follows it, such as `0x801`.
     pub fn id(&self) -> u32 {
@@ -329,19 +345,19 @@ impl Track {
         self.stream_type
     }
 
-    /// The four letters that stand for the codec of a video track in AVI or ASF,
-    /// such as `DX50`, or of a track in FLV with Enhanced RTMP, such as `hvc1`.
+    /// The four letters that stand for the codec of a video track in AVI, OGM or
+    /// ASF, such as `DX50`, or of a track in FLV with Enhanced RTMP, such as `hvc1`.
     pub fn fourcc(&self) -> Option<[u8; 4]> {
         self.fourcc
     }
 
-    /// The number that stands for the codec of an audio track in AVI or ASF
+    /// The number that stands for the codec of an audio track in AVI, OGM or ASF
     /// (`wFormatTag`), such as 0x55 for MP3.
     pub fn format_tag(&self) -> Option<u16> {
         self.format_tag
     }
 
-    /// The format of a track in AVI or ASF, as decoders of Windows need it:
+    /// The format of a track in AVI, OGM or ASF, as decoders of Windows need it:
     /// `BITMAPINFOHEADER` for video, `WAVEFORMATEX` for sound, and what comes
     /// after them.
     pub fn windows_format(&self) -> Option<&[u8]> {

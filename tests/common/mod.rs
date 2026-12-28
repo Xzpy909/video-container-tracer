@@ -567,3 +567,123 @@ impl Asf {
         out
     }
 }
+
+/// An Ogg file that is being written.
+#[derive(Default)]
+pub struct Ogg {
+    pub data: Vec<u8>,
+    /// The serial number of each stream, and the number of its next page.
+    pages: Vec<(u32, u32)>,
+}
+
+impl Ogg {
+    /// The page has the start of a stream.
+    pub const FIRST: u8 = 2;
+    pub const LAST: u8 = 4;
+    /// The page starts with the rest of a packet.
+    pub const REST: u8 = 1;
+
+    /// Adds a page with whole packets.
+    pub fn page(&mut self, serial: u32, flags: u8, position: i64, packets: &[&[u8]]) {
+        let mut sizes = Vec::new();
+        for packet in packets {
+            sizes.resize(sizes.len() + packet.len() / 255, 255);
+            sizes.push((packet.len() % 255) as u8);
+        }
+        self.part(serial, flags, position, &sizes, &packets.concat());
+    }
+
+    /// Adds a page with the sizes of its segments.
+    pub fn part(&mut self, serial: u32, flags: u8, position: i64, sizes: &[u8], data: &[u8]) {
+        let known = self.pages.iter().position(|page| page.0 == serial);
+        let index = known.unwrap_or_else(|| {
+            self.pages.push((serial, 0));
+            self.pages.len() - 1
+        });
+        let mut page = b"OggS\0".to_vec();
+        page.push(flags);
+        page.extend(position.to_le_bytes());
+        page.extend(serial.to_le_bytes());
+        page.extend(self.pages[index].1.to_le_bytes());
+        page.extend([0; 4]);
+        page.push(sizes.len() as u8);
+        page.extend(sizes);
+        page.extend(data);
+        Ogg::sign(&mut page);
+        self.pages[index].1 += 1;
+        self.data.extend(page);
+    }
+
+    /// Leaves out a page.
+    pub fn lose(&mut self, serial: u32) {
+        let mut pages = self.pages.iter_mut();
+        pages.find(|page| page.0 == serial).unwrap().1 += 1;
+    }
+
+    /// Writes the checksum of a page.
+    pub fn sign(page: &mut [u8]) {
+        page[22..26].fill(0);
+        let mut sum = 0u32;
+        for &byte in page.iter() {
+            sum ^= u32::from(byte) << 24;
+            for _ in 0..8 {
+                let is_high = sum >> 31 == 1;
+                sum <<= 1;
+                if is_high {
+                    sum ^= 0x04c1_1db7;
+                }
+            }
+        }
+        page[22..26].copy_from_slice(&sum.to_le_bytes());
+    }
+
+    /// Adds the comments of a stream after the name of their packet.
+    pub fn comments(&mut self, serial: u32, name: &[u8], comments: &[&str]) {
+        let mut packet = [name, &[0; 4]].concat();
+        packet.extend((comments.len() as u32).to_le_bytes());
+        for comment in comments {
+            packet.extend((comment.len() as u32).to_le_bytes());
+            packet.extend(comment.as_bytes());
+        }
+        packet.push(1);
+        self.page(serial, 0, 0, &[&packet]);
+    }
+
+    /// The first packet of a stream of OGM. The time of so many units is in 100
+    /// nanoseconds, and the format has 8 bytes that depend on the kind.
+    pub fn ogm(kind: &str, codec: &[u8; 4], time: u64, units: u64, format: &[u8; 8]) -> Vec<u8> {
+        let mut out = vec![1];
+        out.extend(kind.as_bytes());
+        out.resize(9, 0);
+        out.extend(codec);
+        out.extend(56u32.to_le_bytes());
+        out.extend(time.to_le_bytes());
+        out.extend(units.to_le_bytes());
+        out.extend([1, 0, 0, 0, 0, 0x40, 0, 0, 24, 0, 0, 0]);
+        out.extend(format);
+        out.extend([0; 4]);
+        out
+    }
+
+    /// The first packet of Theora with 64x48 pixels and 25 pictures per second.
+    pub fn theora() -> Vec<u8> {
+        let mut out = b"\x80theora\x03\x02\x01\0\x04\0\x03\0\0\x40\0\0\x30\0\0".to_vec();
+        out.extend([0, 0, 0, 25, 0, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0]);
+        // 6 bits for the pictures after a key.
+        out.extend((6u16 << 5).to_be_bytes());
+        out
+    }
+
+    /// The first packet of Kate with a language of up to 15 letters. Its times are in
+    /// milliseconds.
+    pub fn kate(language: &str, headers: u8) -> Vec<u8> {
+        let mut out = b"\x80kate\0\0\0\0\0\x07".to_vec();
+        out.extend([headers, 0, 0, 0, 32]);
+        out.resize(24, 0);
+        out.extend(1000u32.to_le_bytes());
+        out.extend(1u32.to_le_bytes());
+        out.extend(language.as_bytes());
+        out.resize(64, 0);
+        out
+    }
+}

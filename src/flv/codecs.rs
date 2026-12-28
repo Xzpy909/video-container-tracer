@@ -71,7 +71,7 @@ fn vp6(config: &[u8], data: &[u8]) -> Option<(u32, u32)> {
 }
 
 /// What the configuration of a codec says about the sound.
-pub(super) fn audio_info(codec: Codec, config: &[u8]) -> Option<AudioInfo> {
+pub(crate) fn audio_info(codec: Codec, config: &[u8]) -> Option<AudioInfo> {
     let (channels, sample_rate) = match codec {
         Codec::Aac => return aac_config(config).map(|(info, _)| info),
         // In the header `OpusHead`.
@@ -125,7 +125,7 @@ fn adpcm_samples(channels: u32, data: &[u8]) -> Option<u32> {
 }
 
 /// Reads the header of a frame (RFC 9639, section 9.1).
-fn flac_samples(data: &[u8]) -> Option<u32> {
+pub(crate) fn flac_samples(data: &[u8]) -> Option<u32> {
     if data.len() < 5 || data[0] != 0xff || data[1] & 0xfe != 0xf8 {
         return None;
     }

@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use std::{env, fs, panic, thread};
 
-use common::{Asf, Avi, AviIndex, Flv, ProgramStream, Stream, mp2, pes, pes_with_extension};
+use common::{Asf, Avi, AviIndex, Flv, Ogg, ProgramStream, Stream, mp2, pes, pes_with_extension};
 use video_container_tracer::{Codec, Error, Reader};
 
 struct Random(u64);
@@ -46,6 +46,9 @@ fn clips() -> Vec<Vec<u8>> {
         "clip.flv",
         "flash.flv",
         "clip.wmv",
+        "clip.ogv",
+        "vp8.ogv",
+        "clip.ogm",
     ];
     let clips = names.map(|name| fs::read(format!("tests/data/{name}")).unwrap());
     clips
@@ -315,6 +318,75 @@ fn made_up_asf(random: &mut Random) -> Vec<u8> {
     asf.write(random.below(4000) as u64)
 }
 
+/// Ogg with all kinds of streams, some of which start late or again.
+fn made_up_ogg(random: &mut Random) -> Vec<u8> {
+    const STARTS: [&[u8]; 14] = [
+        b"BBCD\0\0\0\0\x0f\0\0\0\0\xf4\x60",
+        b"KW-DIRAC\0\0\0\x19\0\0\0\x01",
+        b"OVP80\x01\x01\0\0\x40\0\x30\0\0\x01\0\0\x01\0\0\0\x19\0\0\0\x01",
+        b"OpusHead\x01\x01\x38\x01\x80\xbb\0\0\0\0\0",
+        b"\x7fFLAC\x01\0\0\x01fLaC\0\0\0\x22\x10\0\x10\0\0\0\0\0\0\0\x0b\xb8\x02\xf0",
+        b"fishead\0",
+        b"fisbone\0\x04\0\0\0\x01\0\0\0Language: de\r\n",
+        b"\x03vorbis\0\0\0\0\x01\0\0\0\x0b\0\0\0LANGUAGE=en",
+        b"\xf8\xff\xfe",
+        b"\xff\xf8\xca\x18",
+        b"\x08\0\0\x01\xb6\x10",
+        b"\xc8\x01\x02\x03\xff\xfd\x14\xc0",
+        b"\0\0\0\x01\xb6\x90\x48\x01",
+        b"\0\x05\0\0\0\0\0\0\0\x09\0\0\0\0\0\0\0",
+    ];
+    let first = |random: &mut Random| {
+        let time = [1, 10_000, 400_000, 10_000_000, u64::MAX / 2][random.below(5)];
+        let units = [1, 48000, u64::MAX / 10_000_000][random.below(3)];
+        let format = [2, 0, 0, 0, 48, 0, 0, 0];
+        match random.below(8) {
+            0 => Ogg::theora(),
+            1 => Ogg::kate("en", random.below(4) as u8),
+            2 => Ogg::ogm("video", b"XVID", time, units, &format),
+            3 => Ogg::ogm("audio", b"0055", time, units, &format),
+            4 => Ogg::ogm("audio", b"2000", time, units, &format),
+            5 => Ogg::ogm("text", &[0; 4], time, units, &format),
+            _ => STARTS[random.below(6)].to_vec(),
+        }
+    };
+    let mut ogg = Ogg::default();
+    let count = 1 + random.below(4) as u32;
+    for serial in 0..count {
+        let mut packet = first(random);
+        packet.resize(packet.len() + random.below(2) * 40, 0);
+        ogg.page(serial, Ogg::FIRST, 0, &[&packet]);
+    }
+    let shift = [0, 6, 31, 32][random.below(4)];
+    let mut time = 0i64;
+    for _ in 0..random.below(80) {
+        let serial = random.below(count as usize + 1) as u32;
+        if random.below(20) == 0 {
+            let packet = first(random);
+            ogg.page(serial, Ogg::FIRST, 0, &[&packet]);
+            continue;
+        }
+        let mut data = Vec::new();
+        let mut sizes = Vec::new();
+        for _ in 0..random.below(4) {
+            let mut packet = STARTS[random.below(STARTS.len())].to_vec();
+            packet.extend((0..random.below(300)).map(|_| random.below(256) as u8));
+            sizes.resize(sizes.len() + packet.len() / 255, 255);
+            sizes.push((packet.len() % 255) as u8);
+            data.extend(packet);
+        }
+        time = [time + 1, time + 1, time + 960, 0, i64::MAX, i64::MIN, -1][random.below(7)];
+        let flags = [0, 0, 0, Ogg::REST, Ogg::LAST][random.below(5)];
+        let position = time.checked_shl(shift).unwrap_or(0);
+        ogg.part(serial, flags, position, &sizes, &data);
+        if random.below(20) == 0 {
+            ogg.lose(0);
+        }
+        time = time.clamp(0, 1 << 40);
+    }
+    ogg.data
+}
+
 fn damage(random: &mut Random, data: &mut Vec<u8>) {
     let end = match random.below(3) {
         0 => data.len().min(1000),
@@ -339,6 +411,22 @@ fn damage(random: &mut Random, data: &mut Vec<u8>) {
     }
     if data.is_empty() {
         data.push(0);
+    }
+}
+
+/// Makes the checksums of all pages of Ogg right.
+fn sign_pages(data: &mut [u8]) {
+    let mut at = 0;
+    while at + 27 < data.len() {
+        let count = usize::from(data[at + 26]);
+        let sizes = data[at + 27..].iter().take(count);
+        let size = 27 + count + sizes.map(|&size| usize::from(size)).sum::<usize>();
+        if data[at..].starts_with(b"OggS") && at + size <= data.len() {
+            Ogg::sign(&mut data[at..at + size]);
+            at += size;
+        } else {
+            at += 1;
+        }
     }
 }
 
@@ -371,16 +459,21 @@ fn read_some(random: &mut Random, data: Vec<u8>) {
 
 fn round(seed: u64, clips: &[Vec<u8>]) -> Duration {
     let mut random = Random::new(seed);
-    let mut data = match random.below(6 * clips.len()) {
+    let mut data = match random.below(7 * clips.len()) {
         index if index < clips.len() => clips[index].clone(),
         index if index < 2 * clips.len() => made_up_program(&mut random),
         index if index < 3 * clips.len() => made_up_avi(&mut random),
         index if index < 4 * clips.len() => made_up_flv(&mut random),
         index if index < 5 * clips.len() => made_up_asf(&mut random),
+        index if index < 6 * clips.len() => made_up_ogg(&mut random),
         _ => made_up(&mut random),
     };
     for _ in 0..random.below(8) {
         damage(&mut random, &mut data);
+    }
+    // Pages with a wrong checksum are mostly left out.
+    if data.starts_with(b"OggS") && random.below(4) > 0 {
+        sign_pages(&mut data);
     }
     let start = Instant::now();
     let result = panic::catch_unwind(move || read_some(&mut random, data));

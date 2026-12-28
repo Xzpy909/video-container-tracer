@@ -9,7 +9,7 @@ mod header;
 mod index;
 mod seek;
 mod subtitles;
-mod video;
+pub(crate) mod video;
 
 use std::collections::VecDeque;
 use std::io::{Read, Seek};
@@ -80,14 +80,14 @@ enum Contents {
 
 /// Converts the units of a stream to nanoseconds.
 #[derive(Debug, Clone, Copy)]
-struct Clock {
+pub(crate) struct Clock {
     /// A unit lasts `scale / rate` seconds.
-    scale: u32,
-    rate: u32,
+    pub scale: u32,
+    pub rate: u32,
     /// How many bytes last a unit. If this is 0, a chunk does.
-    size: u32,
+    pub size: u32,
     /// In the same units.
-    start: u32,
+    pub start: u32,
 }
 
 impl Clock {

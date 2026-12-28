@@ -7,10 +7,11 @@ does not decode anything itself, and it does not write files.
 It is for the formats that [mkv-tracer](https://github.com/Xzpy909/mkv-tracer) and
 [mp4-tracer](https://github.com/Xzpy909/mp4-tracer) do not read. So far these are
 the MPEG family (transport streams, program streams, Video CDs and raw video),
-AVI, FLV and ASF (WMV and WMA). It is written from the public specifications: ISO/IEC 11172-1 and 13818-1
+AVI, FLV, ASF (WMV and WMA) and Ogg (OGV and OGM). It is written from the public specifications: ISO/IEC 11172-1 and 13818-1
 (ITU-T H.222.0), ETSI EN 300 468, the AVI RIFF File Reference and the OpenDML
 extensions, Adobe's specification of FLV, Enhanced RTMP, the
-Advanced Systems Format Specification, and those of the codecs.
+Advanced Systems Format Specification, RFC 3533 for Ogg, and those of the codecs.
+OGM never had one, so that part follows the files of ogmtools.
 
 ## What works
 
@@ -143,12 +144,41 @@ What is left out:
 - Sound of recordings of Windows Media Center (`.dvr-ms`), and the correct times in
   them. They are ASF, but have extensions of their own.
 
+### Ogg and OGM
+
+| | |
+|---|---|
+| Files | `.ogv`, `.ogg`, `.oga`, `.opus`, `.spx` and `.ogm`, also cut off, with damaged parts, or several files joined to one |
+| Video | Theora, VP8, Dirac. In OGM, MPEG-4 Part 2 (DivX, Xvid), DivX 3, and others by their four letters |
+| Sound | Vorbis, Opus, FLAC, Speex. In OGM also MP2, MP3, AC-3, DTS, AAC, uncompressed, and others by their number |
+| Subtitles | Kate, and the text of OGM, with start and duration |
+| Times | Also with B-frames in OGM, and which samples at the start and end are not for listening |
+| Seeking | To the last key packet before a time, without an index |
+| Also | Languages and names of tracks, from the comments or the Skeleton. In joined files, the times go on, and tracks with the same settings stay the same track |
+
+What is left out:
+
+- Titles, artists and other metadata, cover art, and chapters
+- The order and the start that a Skeleton can give for showing parts of a file, and
+  its index
+- Theora from before version 3.2 (2004), CELT, and OggPCM, which are only listed
+- What repeats a Kate subtitle for players that start in the middle
+- OGM does not tell which encoding its text has. The bytes are as in the file.
+- In large files, a short one between two others can be missed when opening. It is
+  found when reading gets there, and the times after it and the duration change then.
+
 ### Tests with real files
 
 ASF was tried with 201 public files from the web. 79 of these were only the first
 4 MB of larger ones. All 276,000 whole packets are the same as in FFmpeg, and seeking
 finds the right places. None of these files has DRM or WMV 9 with B-frames, which were
 only tested with small files made by hand. The same goes for sound that was mixed up.
+
+Ogg was tried with 104 public files, many of them only the first 5 MB. All whole
+packets are the same as in FFmpeg, and seeking finds the right places. No public OGM
+files, or real ones with Kate or Dirac, were found. OGM was tested with files of
+ogmtools, Kate with one of libkate, and Dirac, the first version of OGM and the
+Skeleton's languages with files made by hand.
 
 Everything else was so far only tested with files made by FFmpeg or by hand, and not
 with real discs, broadcasts, old AVI files or FLV files of websites. For DVDs and Video CDs, files made by
@@ -208,7 +238,7 @@ cargo run --release --example packets -- clip.ts
 1. **MPEG-TS and M2TS** (done)
 2. **AVI and MPEG-PS** (done)
 3. **FLV and WMV** (done)
-4. **Older web formats:** RealMedia, Ogg video
+4. **Older web formats:** RealMedia, and Ogg video (done)
 5. **Cameras and studios:** MXF, GXF, LXF, raw DV
 6. **TV recordings:** WTV, DVR-MS (an extension of ASF), TiVo, Topfield, PVA
 7. **Raw video:** NUT, Y4M
@@ -225,10 +255,11 @@ in WMV. `src/lengths.rs` converts H.264, HEVC and VVC that are stored as in MP4.
 `cargo test` needs nothing but Rust. The clips in `tests/data` were made with
 `tests/data/generate.sh` from synthetic pictures and sound, and are compared with
 what FFmpeg reads from them. `tests/structure.rs` and `tests/program_stream.rs`
-build streams by hand for what FFmpeg does not write.
+build streams by hand for what FFmpeg does not write. One clip, `clip.ogm`, comes from
+ogmtools.
 
 Larger tests run on request. This one makes 41 files with FFmpeg, with many codecs
-and layouts, 15 AVI files, 11 FLV files and 9 ASF files, and compares every packet. It also seeks in longer
+and layouts, 15 AVI files, 11 FLV files, 9 ASF files and 6 Ogg files, and compares every packet. It also seeks in longer
 files, and needs 2.5 GB for a large one:
 
 ```sh

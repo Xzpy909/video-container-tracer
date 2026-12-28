@@ -13,12 +13,13 @@
 //! - AVI, also with the extensions of OpenDML and DivX (`.avi`, `.divx`)
 //! - FLV, also with the codecs of Enhanced RTMP (`.flv`)
 //! - ASF, which is the format of Windows Media (`.wmv`, `.wma`, `.asf`)
+//! - Ogg (`.ogv`, `.ogg`), and OGM with DivX or Xvid video (`.ogm`)
 //!
 //! It is written from the public specifications: ISO/IEC 11172-1 and 13818-1
 //! (ITU-T H.222.0), ETSI EN 300 468, the AVI RIFF File Reference and the OpenDML
 //! extensions, Adobe's specification of FLV, Enhanced RTMP, the Advanced Systems
-//! Format Specification, and those of the codecs, as far as they tell where a
-//! picture or a frame of sound starts and ends.
+//! Format Specification, RFC 3533 for Ogg, and those of the codecs, as far as they
+//! tell where a picture or a frame of sound starts and ends.
 //!
 //! All times and durations are in nanoseconds.
 //!
@@ -50,7 +51,9 @@ mod bits;
 mod error;
 mod flv;
 mod frames;
+mod language;
 mod lengths;
+mod ogg;
 mod pes;
 mod ps;
 mod raw;

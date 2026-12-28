@@ -914,3 +914,81 @@ fn asf_matches_ffmpeg() {
         compare_asf(name, options, &codecs);
     }
 }
+
+fn compare_ogg(name: &str, options: &str, codecs: &[Codec]) {
+    let (data, list, _) = make(name, 4, options);
+    let mut reader = open(data);
+    assert_eq!(reader.format(), Format::Ogg, "{name}");
+    let duration = reader.duration().unwrap();
+    assert!(
+        (duration - 4_000_000_000).abs() < 50_000_000,
+        "{name}: {duration}"
+    );
+    let packets = packets(&mut reader);
+    let found: Vec<_> = reader.tracks().iter().map(|track| track.codec()).collect();
+    assert_eq!(found, codecs, "{name}");
+    let theirs: Vec<Vec<&str>> = list.lines().map(|line| line.split(',').collect()).collect();
+    for (index, track) in reader.tracks().iter().enumerate() {
+        let ours: Vec<_> = packets.iter().filter(|p| p.track == index).collect();
+        let theirs = theirs
+            .iter()
+            .filter(|fields| fields[0] == index.to_string());
+        let theirs: Vec<_> = theirs.collect();
+        println!("{name}: {:?}, {} packets", track.codec(), ours.len());
+        assert_eq!(ours.len(), theirs.len(), "{name}: track {index}");
+        let rate = match track.codec() {
+            Codec::Theora | Codec::Vp8 => 25,
+            // Its times always count in 48000 Hz.
+            Codec::Opus => 48000,
+            _ => track.audio().unwrap().sample_rate,
+        };
+        for (number, (packet, fields)) in ours.iter().zip(theirs).enumerate() {
+            let time = i128::from(packet.time.unwrap()) * i128::from(rate);
+            let expected = fields[1].parse::<i128>().unwrap() * 1_000_000_000;
+            // The first packet of Vorbis has no sound, but FFmpeg gives it a length.
+            if track.codec() != Codec::Vorbis || number > 0 {
+                assert!(
+                    (time - expected).abs() <= i128::from(rate),
+                    "{name}: {fields:?}"
+                );
+            }
+            assert_eq!(packet.data.len().to_string(), fields[3], "{name}");
+            assert_eq!(packet.is_key, fields[4].starts_with('K'), "{name}");
+            assert!(!packet.is_damaged, "{name}");
+            let hash = format!("CRC32:{:08x}", crc32(&packet.data));
+            assert_eq!(hash, fields[5], "{name}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs FFmpeg"]
+fn ogg_matches_ffmpeg() {
+    use Codec::*;
+    for (name, options, codecs) in [
+        (
+            "theora.ogv",
+            "-c:v libtheora -g 25 -c:a libvorbis",
+            &[Theora, Vorbis][..],
+        ),
+        (
+            "vp8.ogv",
+            "-c:v libvpx -deadline realtime -auto-alt-ref 1 -g 25 -c:a libopus",
+            &[Vp8, Opus],
+        ),
+        (
+            "short.ogv",
+            "-c:v libtheora -g 5 -page_duration 1 -c:a libopus -frame_duration 2.5",
+            &[Theora, Opus],
+        ),
+        (
+            "long.ogv",
+            "-c:v libtheora -g 500 -page_duration 1500000 -c:a libspeex -ar 16000 -ac 1",
+            &[Theora, Speex],
+        ),
+        ("flac.ogg", "-vn -c:a flac", &[Flac]),
+        ("low.ogg", "-vn -c:a libvorbis -ar 8000", &[Vorbis]),
+    ] {
+        compare_ogg(name, options, codecs);
+    }
+}
