@@ -1,0 +1,13 @@
+video-container-tracer
+Copyright 2026 xzpy
+https://github.com/Xzpy909/video-container-tracer
+
+Some formats have no public specification. Much of what is needed of them here is
+known from the FFmpeg project (https://ffmpeg.org). These tables have the same
+values as in FFmpeg:
+- the order of Sipro sound in src/rm/sound.rs
+- the sizes of RealVideo 9 in src/rm/video.rs
+- the parameter sets of AVC-Intra in src/mxf/avci.rs, without their last part
+
+The clip tests/data/clip.ogm was made with ogmtools and FFmpeg, and the others in
+that folder with FFmpeg. They show only synthetic pictures and sound.
