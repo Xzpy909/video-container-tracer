@@ -21,6 +21,8 @@
 //! - WTV and DVR-MS of Windows Media Center (`.wtv`, `.dvr-ms`)
 //! - PVA of cards for digital television (`.pva`)
 //! - Recordings of TiVo (`.ty`, `.tmf`), and what the encrypted ones (`.TiVo`) contain
+//! - NUT of FFmpeg and MPlayer (`.nut`)
+//! - Y4M, which is uncompressed video (`.y4m`)
 //!
 //! It is written from the public specifications: ISO/IEC 11172-1 and 13818-1
 //! (ITU-T H.222.0), ETSI EN 300 468, the AVI RIFF File Reference and the OpenDML
@@ -29,9 +31,8 @@
 //! SMPTE ST 314 and ST 370 for DV, SMPTE ST 360 and RDD 14 for GXF, SMPTE ST 377-1
 //! and those that go with it for MXF, and those of
 //! the codecs, as far as they tell where a picture or a frame of sound starts and ends.
-//! RealVideo, RealAudio, OGM, LXF, TiVo, WTV and DVR-MS have none that is public, so what
-//! is known about them is
-//! from others.
+//! RealVideo, RealAudio, OGM, LXF, TiVo, WTV, DVR-MS, Y4M and what FFmpeg adds to NUT
+//! have none that is public, so what is known about them is from others.
 //!
 //! All times and durations are in nanoseconds.
 //!
@@ -68,6 +69,7 @@ mod language;
 mod lengths;
 mod media_center;
 mod mxf;
+mod nut;
 mod ogg;
 mod pes;
 mod ps;
@@ -81,6 +83,7 @@ mod tivo;
 mod track;
 mod ts;
 mod windows;
+mod y4m;
 
 pub use error::{Error, Result};
 pub use reader::{Format, Packet, Program, Reader};

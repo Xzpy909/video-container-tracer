@@ -87,6 +87,24 @@ pub(crate) fn video_codec(fourcc: [u8; 4]) -> Codec {
     }
 }
 
+/// The codec that the number in `WAVEFORMATEX` stands for, except for uncompressed
+/// sound.
+pub(crate) fn sound_codec(tag: u16) -> Codec {
+    match tag {
+        0x50 | 0x55 => Codec::Mp3,
+        0x160 => Codec::Wma1,
+        0x161 => Codec::Wma2,
+        0x162 => Codec::WmaPro,
+        0x163 => Codec::WmaLossless,
+        0x0a | 0x0b => Codec::WmaVoice,
+        0xff | 0x706d | 0x1600 | 0xa106 => Codec::Aac,
+        0x1602 => Codec::AacLatm,
+        0x2000 => Codec::Ac3,
+        0x2001 => Codec::Dts,
+        _ => Codec::Other,
+    }
+}
+
 /// `WAVEFORMATEX`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Wave {
@@ -122,17 +140,7 @@ impl Wave {
         }
         let codec = match tag {
             1 | 3 if matches!(bits, 8 | 16 | 24 | 32 | 64) => Codec::Pcm,
-            0x50 | 0x55 => Codec::Mp3,
-            0x160 => Codec::Wma1,
-            0x161 => Codec::Wma2,
-            0x162 => Codec::WmaPro,
-            0x163 => Codec::WmaLossless,
-            0x0a | 0x0b => Codec::WmaVoice,
-            0xff | 0x706d | 0x1600 | 0xa106 => Codec::Aac,
-            0x1602 => Codec::AacLatm,
-            0x2000 => Codec::Ac3,
-            0x2001 => Codec::Dts,
-            _ => Codec::Other,
+            _ => sound_codec(tag),
         };
         let pcm = PcmFormat {
             bits,

@@ -3,7 +3,8 @@ use std::io::{Read, Seek};
 use crate::source::Source;
 use crate::ts::layout::Layout;
 use crate::{
-    Result, Track, asf, avi, dv, flv, media_center, mxf, ogg, ps, pva, raw, rm, server, tivo, ts,
+    Result, Track, asf, avi, dv, flv, media_center, mxf, nut, ogg, ps, pva, raw, rm, server, tivo,
+    ts, y4m,
 };
 
 /// The formats that this crate reads.
@@ -51,6 +52,10 @@ pub enum Format {
     /// Recordings of TiVo. Those that were copied to a computer (`.TiVo`) are encrypted,
     /// so their tracks have no packets.
     Tivo,
+    /// NUT of FFmpeg and MPlayer.
+    Nut,
+    /// Y4M (YUV4MPEG2), uncompressed pictures for passing them from program to program.
+    Y4m,
 }
 
 impl Format {
@@ -93,6 +98,12 @@ impl Format {
         if tivo::detect(start) {
             return Some(Format::Tivo);
         }
+        if nut::detect(start) {
+            return Some(Format::Nut);
+        }
+        if y4m::detect(start) {
+            return Some(Format::Y4m);
+        }
         let layout = Layout::detect(start);
         let format = layout.map(|layout| layout.format());
         let format = format.or_else(|| ps::detect(start));
@@ -128,6 +139,8 @@ enum Demuxer<R> {
     MediaCenter(Box<media_center::Demuxer<R>>),
     Pva(Box<ps::Demuxer<pva::Packets<R>>>),
     Tivo(Box<ps::Demuxer<tivo::Records<R>>>),
+    Nut(Box<nut::Demuxer<R>>),
+    Y4m(Box<y4m::Demuxer<R>>),
 }
 
 /// Calls a method of the demuxer.
@@ -148,6 +161,8 @@ macro_rules! demuxer {
             Demuxer::MediaCenter($demuxer) => $call,
             Demuxer::Pva($demuxer) => $call,
             Demuxer::Tivo($demuxer) => $call,
+            Demuxer::Nut($demuxer) => $call,
+            Demuxer::Y4m($demuxer) => $call,
         }
     };
     (ref $reader:expr, $demuxer:ident => $call:expr) => {
@@ -166,6 +181,8 @@ macro_rules! demuxer {
             Demuxer::MediaCenter($demuxer) => $call,
             Demuxer::Pva($demuxer) => $call,
             Demuxer::Tivo($demuxer) => $call,
+            Demuxer::Nut($demuxer) => $call,
+            Demuxer::Y4m($demuxer) => $call,
         }
     };
 }
@@ -191,11 +208,12 @@ pub struct Packet {
     /// The first packets of Opus in Ogg can have a time before 0, because all of
     /// what is decoded from there is thrown away.
     pub time: Option<i64>,
-    /// When to decode it, if that is different from `time`. RealMedia, WTV and DVR-MS
-    /// do not tell it.
+    /// When to decode it, if that is different from `time`. RealMedia, WTV, DVR-MS and
+    /// NUT do not tell it.
     pub decode_time: Option<i64>,
     /// How long it lasts. This is known for most sound, for subtitles in AVI, OGM
-    /// and Ogg, for captions in WTV and DVR-MS, for video in AVI, Ogg and DV, and for some video in ASF.
+    /// and Ogg, for captions in WTV and DVR-MS, for video in AVI, Ogg, DV and Y4M, and for some video
+    /// in ASF. In NUT, it is only known for uncompressed sound.
     pub duration: Option<i64>,
     /// How much of the start of the decoded sound to throw away.
     pub trim_start: i64,
@@ -233,7 +251,8 @@ impl<R: Read + Seek> Reader<R> {
     /// start again there.
     ///
     /// For AVI it reads the index. If that is missing or damaged, it goes through
-    /// the whole file, which can take a while.
+    /// the whole file, which can take a while. The same goes for NUT if it was written
+    /// without syncpoints, and for Y4M whose pictures are not at equal distances.
     pub fn open(reader: R) -> Result<Reader<R>> {
         // Where the first packet of each format can be.
         const START: usize = 128 << 10;
@@ -286,6 +305,12 @@ impl<R: Read + Seek> Reader<R> {
                     (format, Demuxer::Tivo(Box::new(demuxer)))
                 }
             },
+            Some(format @ Format::Nut) => {
+                (format, Demuxer::Nut(Box::new(nut::Demuxer::open(source)?)))
+            }
+            Some(format @ Format::Y4m) => {
+                (format, Demuxer::Y4m(Box::new(y4m::Demuxer::open(source)?)))
+            }
             Some(format @ Format::MpegVideo) => {
                 (format, Demuxer::Raw(Box::new(raw::Demuxer::open(source)?)))
             }
@@ -360,7 +385,9 @@ impl<R: Read + Seek> Reader<R> {
             | Demuxer::Dv(_)
             | Demuxer::Server(_)
             | Demuxer::Mxf(_)
-            | Demuxer::MediaCenter(_) => &[],
+            | Demuxer::MediaCenter(_)
+            | Demuxer::Nut(_)
+            | Demuxer::Y4m(_) => &[],
         }
     }
 

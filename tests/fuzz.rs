@@ -16,10 +16,10 @@ use std::time::{Duration, Instant};
 use std::{env, fs, panic, thread};
 
 use common::{
-    Asf, Avi, AviIndex, Dv, Flv, Gxf, Lxf, Mxf, MxfEnd, Ogg, ProgramStream, Pva, Rm, Stream, Ty,
-    Wtv, archive, media_type, mp2, mpeg2, pes, pes_with_extension, protected,
+    Asf, Avi, AviIndex, Dv, Flv, Gxf, Lxf, Mxf, MxfEnd, NUT_INDEX, Nut, Ogg, ProgramStream, Pva,
+    Rm, Stream, Ty, Wtv, archive, media_type, mp2, mpeg2, pes, pes_with_extension, protected,
 };
-use video_container_tracer::{Codec, Error, Reader};
+use video_container_tracer::{Codec, Error, Format, Reader};
 
 struct Random(u64);
 
@@ -55,6 +55,8 @@ fn clips() -> Vec<Vec<u8>> {
         "clip.ogm",
         "clip.mxf",
         "clip.wtv",
+        "clip.nut",
+        "clip.y4m",
     ];
     let clips = names.map(|name| fs::read(format!("tests/data/{name}")).unwrap());
     clips
@@ -844,6 +846,89 @@ fn made_up_dvr_ms(random: &mut Random) -> Vec<u8> {
     asf.write(0)
 }
 
+fn made_up_nut(random: &mut Random) -> Vec<u8> {
+    const TAGS: [(u8, &[u8]); 10] = [
+        (0, b"H264"),
+        (0, b"XVID"),
+        (0, b"HEVC"),
+        (0, b"MJPG"),
+        (1, b"PSD\x10"),
+        (1, b"\0\x20"),
+        (1, b"fLaC"),
+        (1, b"\xac\xf1\0\0"),
+        (2, b"DVBS"),
+        (3, b"UTF8"),
+    ];
+    let count = 1 + random.below(4);
+    let flags = [None, Some(0), Some(1), Some(2)][random.below(4)];
+    let mut nut = Nut::new(count, flags);
+    let headers = |random: &mut Random, nut: &mut Nut| {
+        for number in 0..count as u8 {
+            let (class, tag) = TAGS[random.below(TAGS.len())];
+            let mut config = vec![1, 66, 0, 10, 0xff, 0xe1, 0, 2, 0x67, 7, 1, 0, 1, 0x68];
+            config.truncate(random.below(20));
+            let size = [[64, 48], [8000, 2], [0, 0], [1 << 40, 1 << 20]][random.below(4)];
+            if random.below(8) > 0 {
+                nut.stream(number, class, tag, &config, size);
+                nut.info(number, &[("Language", "en"), ("Title", "Calypso")]);
+            }
+        }
+    };
+    headers(random, &mut nut);
+    let mut time = [0, 1000, 1 << 55][random.below(3)];
+    for _ in 0..random.below(120) {
+        time += [0, 0, 40, 100, 3000][random.below(5)];
+        match random.below(12) {
+            0 | 1 => nut.sync(time),
+            2 if random.below(4) == 0 => {
+                nut.data.extend([0; 30]);
+                nut.data.extend(b"nut/multimedia container\0");
+                headers(random, &mut nut);
+            }
+            3 if random.below(4) == 0 => nut.block(NUT_INDEX, &vec![0; random.below(6000)]),
+            _ => {
+                let is_unknown = random.below(20) == 0;
+                let stream = random.below(count + usize::from(is_unknown)) as u8;
+                let mut data = vec![0, 0, 1];
+                data.extend((0..random.below(600)).map(|_| random.below(256) as u8));
+                if random.below(4) == 0 {
+                    // What is next to a frame, and maybe the size of a unit.
+                    data.splice(0..3, [0, 0, 1, 0, 0, 0, 40]);
+                }
+                let mut flags = u64::from(random.below(3) > 0) * Nut::KEY;
+                flags |= [0, Nut::CHECKSUM, Nut::SIDE_DATA][random.below(3)];
+                if data.starts_with(&[0, 0, 1]) && random.below(2) == 0 {
+                    flags |= Nut::ELIDED;
+                }
+                let shown = time + [0, 0, 80][random.below(3)];
+                match random.below(4) {
+                    0 => nut.coded_frame(stream, shown % (1 << Nut::BITS), flags, &data),
+                    _ => nut.frame(stream, shown, flags, &data),
+                }
+            }
+        }
+    }
+    nut.data
+}
+
+fn made_up_y4m(random: &mut Random) -> Vec<u8> {
+    let layouts = ["420", "422p10", "mono", "444alpha", "411", "foo"];
+    let (width, height) = (random.below(20), random.below(20));
+    let layout = layouts[random.below(layouts.len())];
+    let rate = ["25:1", "0:0", "1:4294967295", "4294967295:1"][random.below(4)];
+    let mut data = format!("YUV4MPEG2 W{width} H{height} F{rate} C{layout}\n").into_bytes();
+    let size = width * height * [1, 2, 3][random.below(3)];
+    let is_equal = random.below(2) == 0;
+    for number in 0..random.below(60) {
+        data.extend(match random.below(4) {
+            0 if !is_equal => &b"FRAME Ip XFRAME\n"[..],
+            _ => b"FRAME\n",
+        });
+        data.resize(data.len() + size, number as u8);
+    }
+    data
+}
+
 fn damage(random: &mut Random, data: &mut Vec<u8>) {
     let end = match random.below(3) {
         0 => data.len().min(1000),
@@ -916,7 +1001,10 @@ fn read_some(random: &mut Random, data: Vec<u8>) {
         }
         // Every byte is only used once. Start codes can be longer than what was
         // there before.
-        assert!(total <= size * 6 * 4);
+        // The main header of NUT can have 1 KB that is left out from each frame.
+        if reader.format() != Format::Nut {
+            assert!(total <= size * 6 * 4);
+        }
         if random.below(2) == 0 {
             reader.select(&[random.below(reader.tracks().len())]);
         }
@@ -926,7 +1014,7 @@ fn read_some(random: &mut Random, data: Vec<u8>) {
 
 fn round(seed: u64, clips: &[Vec<u8>]) -> Duration {
     let mut random = Random::new(seed);
-    let mut data = match random.below(14 * clips.len()) {
+    let mut data = match random.below(16 * clips.len()) {
         index if index < clips.len() => clips[index].clone(),
         index if index < 2 * clips.len() => made_up_program(&mut random),
         index if index < 3 * clips.len() => made_up_avi(&mut random),
@@ -940,6 +1028,8 @@ fn round(seed: u64, clips: &[Vec<u8>]) -> Duration {
         index if index < 11 * clips.len() => made_up_wtv(&mut random),
         index if index < 12 * clips.len() => made_up_dvr_ms(&mut random),
         index if index < 13 * clips.len() => made_up_recording(&mut random),
+        index if index < 14 * clips.len() => made_up_nut(&mut random),
+        index if index < 15 * clips.len() => made_up_y4m(&mut random),
         // Larger than the others.
         index if index % 8 == 0 => made_up_dv(&mut random),
         _ => made_up_lxf(&mut random),

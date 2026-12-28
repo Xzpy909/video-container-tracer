@@ -218,7 +218,8 @@ const TABLE: [u32; 256] = {
     table
 };
 
-fn checksum(data: &[u8]) -> u32 {
+/// The CRC-32 of Ogg and NUT. For NUT, it is 0 for data together with its checksum.
+pub(crate) fn checksum(data: &[u8]) -> u32 {
     data.iter().fold(0, |crc: u32, &byte| {
         crc << 8 ^ TABLE[((crc >> 24) as u8 ^ byte) as usize]
     })

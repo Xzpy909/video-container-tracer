@@ -21,6 +21,7 @@ use crate::source::Source;
 use crate::{Error, Packet, Result, Track, TrackKind};
 use codecs::{Headers, Role};
 use comments::About;
+pub(crate) use pages::checksum;
 use pages::{Page, Pages};
 use stream::{State, Stream};
 

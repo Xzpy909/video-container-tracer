@@ -1733,3 +1733,147 @@ pub fn protected(is_transport_stream: bool, stream: &[u8]) -> Vec<u8> {
     out.extend(stream);
     out
 }
+
+/// The start of each kind of packet in NUT that is not a frame.
+pub const NUT_MAIN: &[u8; 8] = b"NM\x7a\x56\x1f\x5f\x04\xad";
+pub const NUT_STREAM: &[u8; 8] = b"NS\x11\x40\x5b\xf2\xf9\xdb";
+pub const NUT_SYNC: &[u8; 8] = b"NK\xe4\xad\xee\xca\x45\x69";
+pub const NUT_INFO: &[u8; 8] = b"NI\xab\x68\xb5\x96\xba\x78";
+pub const NUT_INDEX: &[u8; 8] = b"NX\xdd\x67\x2f\x23\xe6\x4e";
+
+/// A NUT file that is being written. Its units of time are milliseconds, or 1/8000
+/// seconds for sound.
+pub struct Nut {
+    pub data: Vec<u8>,
+}
+
+impl Nut {
+    pub const KEY: u64 = 1;
+    /// The time, stream and size are there. All frames here have them.
+    const USUAL: u64 = 8 | 16 | 32;
+    pub const CHECKSUM: u64 = 64;
+    pub const SIDE_DATA: u64 = 256;
+    pub const ELIDED: u64 = 1024;
+    /// How many bits of the time are stored if it is close to the one before.
+    pub const BITS: u32 = 7;
+
+    /// A number in parts of 7 bits.
+    pub fn number(value: u64) -> Vec<u8> {
+        let count = (64 - value.leading_zeros()).div_ceil(7).max(1);
+        let part = |index: u32| (value >> (7 * index)) as u8 & 127 | u8::from(index > 0) << 7;
+        (0..count).rev().map(part).collect()
+    }
+
+    pub fn signed(value: i64) -> Vec<u8> {
+        Nut::number(value.unsigned_abs() * 2 - u64::from(value > 0))
+    }
+
+    pub fn sized(data: &[u8]) -> Vec<u8> {
+        [&Nut::number(data.len() as u64), data].concat()
+    }
+
+    /// Text with a name.
+    pub fn named(name: &str, text: &str) -> Vec<u8> {
+        let (name, text) = (Nut::sized(name.as_bytes()), Nut::sized(text.as_bytes()));
+        [name, Nut::signed(-1), text].concat()
+    }
+
+    pub fn checksum(data: &[u8]) -> [u8; 4] {
+        let sum = data.iter().fold(0, |crc: u32, &byte| {
+            (0..8).fold(crc ^ u32::from(byte) << 24, |crc, _| {
+                crc << 1 ^ (0x04c1_1db7 & (crc >> 31).wrapping_neg())
+            })
+        });
+        sum.to_be_bytes()
+    }
+
+    /// Starts a file. `flags` are those of version 4, and 2 leaves out syncpoints.
+    pub fn new(streams: usize, flags: Option<u64>) -> Nut {
+        let mut nut = Nut {
+            data: b"nut/multimedia container\0".to_vec(),
+        };
+        let mut data = match flags {
+            Some(_) => vec![4, 1],
+            None => vec![3],
+        };
+        data.push(streams as u8);
+        data.extend(Nut::number(10_000));
+        data.push(2);
+        data.extend([1, 0x87, 0x68, 1, 0xbe, 0x40]);
+        // No frame starts with 0. After all others, there are flags.
+        data.extend([0xc0, 0, 0, 0xa0, 0, 6, 0, 1, 0, 0, 0, 0x81, 0x7e]);
+        // Bytes that can be left out.
+        data.extend([2, 3, 0, 0, 1, 2, 0xff, 0xfd]);
+        data.extend(flags.map(|flags| flags as u8));
+        nut.block(NUT_MAIN, &data);
+        nut
+    }
+
+    /// Adds a packet that is not a frame.
+    pub fn block(&mut self, kind: &[u8; 8], contents: &[u8]) {
+        let mut start = [&kind[..], &Nut::number(contents.len() as u64 + 4)].concat();
+        if contents.len() + 4 > 4096 {
+            start.extend(Nut::checksum(&start));
+        }
+        self.data.extend(start);
+        self.data.extend(contents);
+        self.data.extend(Nut::checksum(contents));
+    }
+
+    /// Describes a stream, with the size of the video, or the sample rate and channels
+    /// of the sound.
+    pub fn stream(&mut self, number: u8, class: u8, tag: &[u8], config: &[u8], size: [u64; 2]) {
+        let mut data = vec![number, class];
+        data.extend(Nut::sized(tag));
+        // At most 2 seconds from one frame to the next.
+        let most = if class == 1 { 16000 } else { 2000 };
+        data.extend([u8::from(class == 1), Nut::BITS as u8]);
+        data.extend(Nut::number(most));
+        data.extend([0, 0]);
+        data.extend(Nut::sized(config));
+        match class {
+            0 => data.extend([Nut::number(size[0]), Nut::number(size[1]), vec![4, 3, 0]].concat()),
+            1 => data.extend([Nut::number(size[0]), vec![1], Nut::number(size[1])].concat()),
+            _ => {}
+        }
+        self.block(NUT_STREAM, &data);
+    }
+
+    /// Tells something about a stream.
+    pub fn info(&mut self, stream: u8, texts: &[(&str, &str)]) {
+        let mut data = vec![stream + 1, 0, 0, 0, texts.len() as u8];
+        data.extend(texts.iter().flat_map(|(name, text)| Nut::named(name, text)));
+        self.block(NUT_INFO, &data);
+    }
+
+    /// Adds a syncpoint with a time in milliseconds.
+    pub fn sync(&mut self, time: u64) {
+        let data = [Nut::number(time * 2), vec![0]].concat();
+        self.block(NUT_SYNC, &data);
+    }
+
+    /// Adds a frame with its whole time, in the units of the stream. For
+    /// [`Nut::ELIDED`], it starts with the first of the bytes that can be left out.
+    pub fn frame(&mut self, stream: u8, time: u64, flags: u64, data: &[u8]) {
+        self.coded_frame(stream, time + (1 << Nut::BITS), flags, data);
+    }
+
+    /// The same, but with the time as it is stored.
+    pub fn coded_frame(&mut self, stream: u8, time: u64, flags: u64, data: &[u8]) {
+        let mut head = vec![1];
+        head.extend(Nut::number(Nut::USUAL | flags));
+        head.push(stream);
+        head.extend(Nut::number(time));
+        head.extend(Nut::number(data.len() as u64));
+        let mut data = data;
+        if flags & Nut::ELIDED != 0 {
+            head.push(1);
+            data = data.strip_prefix(&[0, 0, 1]).unwrap();
+        }
+        if flags & Nut::CHECKSUM != 0 {
+            head.extend(Nut::checksum(&head));
+        }
+        self.data.extend(head);
+        self.data.extend(data);
+    }
+}
