@@ -830,6 +830,316 @@ impl Ogg {
     }
 }
 
+/// A property of a set in the headers of MXF: its tag and its value.
+pub type MxfItem = (u16, Vec<u8>);
+
+/// A track of MXF.
+pub struct MxfTrack {
+    /// 1 for pictures, 2 for sound and 3 for data.
+    pub kind: u8,
+    /// The end of the keys of its contents.
+    pub number: [u8; 4],
+    pub rate: [u32; 2],
+    /// The number of the set that describes it, and what is in it.
+    pub descriptor: (u8, Vec<MxfItem>),
+    pub name: &'static str,
+    pub language: &'static str,
+}
+
+/// An MXF file that is being written.
+#[derive(Default)]
+pub struct Mxf {
+    pub tracks: Vec<MxfTrack>,
+    /// The pictures and sound with their keys.
+    pub contents: Vec<u8>,
+    /// For each edit unit when it is shown, its flags, and where it is.
+    pub index: Vec<(i8, u8, u64)>,
+    /// If all edit units have the same size.
+    pub unit_size: u32,
+    /// The first edit unit to show, and how many.
+    pub shown: (u64, u64),
+    /// Whether it is divided into two partitions after some of the contents.
+    pub split: Option<usize>,
+}
+
+/// What is missing at the end of an MXF file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MxfEnd {
+    Complete,
+    /// The list of the partitions.
+    NoList,
+    /// Everything after the contents.
+    Cut,
+}
+
+impl Mxf {
+    pub const PICTURE: [u8; 4] = [0x15, 1, 5, 1];
+    pub const SOUND: [u8; 4] = [0x16, 1, 1, 1];
+    pub const CLIP_PICTURE: [u8; 4] = [0x15, 1, 6, 1];
+    /// MPEG-2, with a key for each picture or for all of them.
+    pub const MPEG2: [u8; 8] = [0x0d, 1, 3, 1, 2, 4, 0x60, 1];
+    pub const MPEG2_CLIP: [u8; 8] = [0x0d, 1, 3, 1, 2, 4, 0x60, 2];
+    pub const WAVE: [u8; 8] = [0x0d, 1, 3, 1, 2, 6, 1, 0];
+
+    pub fn label(end: [u8; 8]) -> Vec<u8> {
+        [&[6, 0x0e, 0x2b, 0x34, 4, 1, 1, 1], &end[..]].concat()
+    }
+
+    /// A key, the length of what follows, and that.
+    pub fn klv(key: [u8; 12], data: &[u8]) -> Vec<u8> {
+        let size = (data.len() as u32).to_be_bytes();
+        let start = [&[6, 0x0e, 0x2b, 0x34], &key[..], &[0x83], &size[1..]];
+        [start.concat(), data.to_vec()].concat()
+    }
+
+    fn list(sizes: [u32; 2], items: &[u8]) -> Vec<u8> {
+        [&sizes.map(u32::to_be_bytes).concat(), items].concat()
+    }
+
+    fn numbers(numbers: [u32; 2]) -> Vec<u8> {
+        numbers.map(u32::to_be_bytes).concat()
+    }
+
+    pub fn track(&mut self, kind: u8, number: [u8; 4], descriptor: u8, items: &[MxfItem]) {
+        self.tracks.push(MxfTrack {
+            kind,
+            number,
+            rate: [25, 1],
+            descriptor: (descriptor, items.to_vec()),
+            name: "",
+            language: "",
+        });
+    }
+
+    /// A track with pictures of 720 x 576 pixels, for TVs with 16:9.
+    pub fn video(&mut self, number: [u8; 4], container: [u8; 8], coding: [u8; 8]) {
+        let items = [
+            (0x3004, Mxf::label(container)),
+            (0x3201, Mxf::label(coding)),
+            (0x3203, vec![0, 0, 2, 0xd0]),
+            (0x3202, vec![0, 0, 1, 0x20]),
+            (0x320c, vec![1]),
+            (0x320e, Mxf::numbers([16, 9])),
+        ];
+        self.track(1, number, 0x51, &items);
+    }
+
+    /// A track with uncompressed sound.
+    pub fn sound(&mut self, number: [u8; 4], container: [u8; 8], channels: u8, bits: u8) {
+        let items = [
+            (0x3004, Mxf::label(container)),
+            (0x3d03, Mxf::numbers([48000, 1])),
+            (0x3d07, vec![0, 0, 0, channels]),
+            (0x3d01, vec![0, 0, 0, bits]),
+        ];
+        self.track(2, number, 0x48, &items);
+    }
+
+    /// Starts an edit unit. It has something before its contents.
+    pub fn unit(&mut self, shift: i8, flags: u8) {
+        self.index.push((shift, flags, self.contents.len() as u64));
+        let key = [2, 5, 1, 1, 0x0d, 1, 3, 1, 4, 1, 1, 0];
+        self.contents.extend(Mxf::klv(key, &[0; 57]));
+    }
+
+    /// Adds pictures or sound.
+    pub fn add(&mut self, number: [u8; 4], data: &[u8]) {
+        let mut key = [1, 2, 1, 1, 0x0d, 1, 3, 1, 0, 0, 0, 0];
+        key[8..].copy_from_slice(&number);
+        self.contents.extend(Mxf::klv(key, data));
+    }
+
+    fn set(kind: u8, id: u8, items: &[MxfItem]) -> Vec<u8> {
+        let mut data = Vec::new();
+        for (tag, value) in [&[(0x3c0a, vec![id; 16])], items].concat() {
+            data.extend(tag.to_be_bytes());
+            data.extend((value.len() as u16).to_be_bytes());
+            data.extend(value);
+        }
+        Mxf::klv([2, 0x53, 1, 1, 0x0d, 1, 1, 1, 1, 1, kind, 0], &data)
+    }
+
+    /// The sets that tell which tracks there are.
+    fn metadata(&self) -> Vec<u8> {
+        const FILE: [u8; 32] = [0xf1; 32];
+        let refer = |ids: &[u8]| {
+            let ids: Vec<_> = ids.iter().flat_map(|&id| [id; 16]).collect();
+            Mxf::list([(ids.len() / 16) as u32, 16], &ids)
+        };
+        let mut sets = Vec::new();
+        let count = self.tracks.len() as u8;
+        // Each track has 10 numbers for its sets.
+        let ids = |nth: u8| -> Vec<u8> { (0..count).map(|track| 10 + 10 * track + nth).collect() };
+        for (track, all) in (0..).zip(&self.tracks) {
+            let id = 10 + 10 * track;
+            let kind = (0x0201, Mxf::label([1, 3, 2, 2, all.kind, 0, 0, 0]));
+            let rate = (0x4b01, Mxf::numbers(all.rate));
+            let number = [0, 0, 0, track + 2].to_vec();
+            let name: Vec<u8> = all.name.encode_utf16().flat_map(u16::to_be_bytes).collect();
+            let shown = self.shown;
+            // In what is shown, and in the contents of the file.
+            for (from, name, package, start) in [(0, name, FILE, shown.0), (4, vec![], [0; 32], 0)]
+            {
+                let mut items = vec![
+                    (0x4801, number.clone()),
+                    (0x4804, all.number.to_vec()),
+                    (0x4803, vec![id + from + 1; 16]),
+                    rate.clone(),
+                ];
+                if !name.is_empty() {
+                    items.push((0x4802, name));
+                }
+                let duration = (0x0202, shown.1.to_be_bytes().to_vec());
+                sets.extend(Mxf::set(0x3b, id + from, &items));
+                let sequence = [
+                    kind.clone(),
+                    duration.clone(),
+                    (0x1001, refer(&[id + from + 2])),
+                ];
+                sets.extend(Mxf::set(0x0f, id + from + 1, &sequence));
+                let clip = [
+                    kind.clone(),
+                    duration,
+                    (0x1101, package.to_vec()),
+                    (0x1102, number.clone()),
+                    (0x1201, start.to_be_bytes().to_vec()),
+                ];
+                sets.extend(Mxf::set(0x11, id + from + 2, &clip));
+            }
+            let mut items = all.descriptor.1.clone();
+            items.extend([(0x3006, number.clone()), (0x3001, Mxf::numbers(all.rate))]);
+            if !all.language.is_empty() {
+                items.push((0x8001, all.language.as_bytes().to_vec()));
+            }
+            sets.extend(Mxf::set(all.descriptor.0, id + 8, &items));
+        }
+        let several = [
+            (0x3f01, refer(&ids(8))),
+            (0x3004, Mxf::label([0x0d, 1, 3, 1, 2, 0x7f, 1, 0])),
+        ];
+        [
+            Mxf::set(0x2f, 1, &[(0x3b08, vec![2; 16])]),
+            Mxf::set(
+                0x36,
+                2,
+                &[(0x4401, vec![0xf0; 32]), (0x4403, refer(&ids(0)))],
+            ),
+            Mxf::set(
+                0x37,
+                3,
+                &[
+                    (0x4401, FILE.to_vec()),
+                    (0x4403, refer(&ids(4))),
+                    (0x4701, vec![4; 16]),
+                ],
+            ),
+            Mxf::set(0x44, 4, &several),
+            Mxf::set(
+                0x23,
+                5,
+                &[
+                    (0x2701, FILE.to_vec()),
+                    (0x3f07, vec![0, 0, 0, 1]),
+                    (0x3f06, vec![0, 0, 0, 2]),
+                ],
+            ),
+            sets,
+        ]
+        .concat()
+    }
+
+    fn segment(&self) -> Vec<u8> {
+        let mut entries = Vec::new();
+        for &(shift, flags, offset) in &self.index {
+            entries.extend([shift as u8, 0, flags]);
+            entries.extend(offset.to_be_bytes());
+        }
+        let count = self.index.len() as u32;
+        let mut items = vec![
+            (0x3f0b, Mxf::numbers([25, 1])),
+            (0x3f0c, vec![0; 8]),
+            (0x3f0d, u64::from(count).to_be_bytes().to_vec()),
+            (0x3f05, self.unit_size.to_be_bytes().to_vec()),
+            (0x3f06, vec![0, 0, 0, 2]),
+            (0x3f07, vec![0, 0, 0, 1]),
+        ];
+        if self.unit_size == 0 {
+            items.push((0x3f0a, Mxf::list([count, 11], &entries)));
+        }
+        let mut data = Vec::new();
+        for (tag, value) in items {
+            data.extend(u16::to_be_bytes(tag));
+            data.extend((value.len() as u16).to_be_bytes());
+            data.extend(value);
+        }
+        Mxf::klv([2, 0x53, 1, 1, 0x0d, 1, 2, 1, 1, 0x10, 1, 0], &data)
+    }
+
+    /// The start of a partition. `kind` is 2 for the header, 3 for contents and 4 for
+    /// the end. Then come its place, that of the one before it, that of the last one,
+    /// the size of the headers, and how much of the contents came before.
+    fn partition(kind: u8, places: [usize; 5], has_contents: bool) -> Vec<u8> {
+        let mut data = vec![0, 1, 0, 3, 0, 0, 0, 1];
+        let [this, previous, footer, headers, before] = places.map(|place| place as u64);
+        for number in [this, previous, footer, headers, 0] {
+            data.extend(number.to_be_bytes());
+        }
+        data.extend([0; 4]);
+        data.extend(before.to_be_bytes());
+        data.extend([0, 0, 0, has_contents.into()]);
+        data.extend(Mxf::label([0x0d, 1, 2, 1, 1, 1, 9, 0]));
+        data.extend([0, 0, 0, 0, 0, 0, 0, 16]);
+        Mxf::klv([2, 5, 1, 1, 0x0d, 1, 2, 1, 1, kind, 4, 0], &data)
+    }
+
+    pub fn write(&self, end: MxfEnd) -> Vec<u8> {
+        let mut primer = Mxf::list([1, 18], &0x8001u16.to_be_bytes());
+        primer.extend([6, 0x0e, 0x2b, 0x34, 1, 1, 1, 7]);
+        primer.extend([3, 1, 1, 2, 3, 0x15, 0, 0]);
+        let primer = Mxf::klv([2, 5, 1, 1, 0x0d, 1, 2, 1, 1, 5, 1, 0], &primer);
+        let headers = [primer, self.metadata()].concat();
+        let size = Mxf::partition(2, [0; 5], true).len();
+        let at = self.split.unwrap_or(self.contents.len());
+        let (first, second) = self.contents.split_at(at);
+        let middle = size + headers.len() + first.len();
+        let last = match self.split {
+            Some(_) => middle + size + second.len(),
+            None => middle,
+        };
+        let known = if end == MxfEnd::Cut { 0 } else { last };
+
+        let mut data = Mxf::partition(2, [0, 0, known, headers.len(), 0], true);
+        data.extend(headers);
+        data.extend(first);
+        let mut places = vec![(1, 0)];
+        if self.split.is_some() {
+            data.extend(Mxf::partition(3, [middle, 0, known, 0, at], true));
+            data.extend(second);
+            places.push((1, middle));
+        }
+        if end == MxfEnd::Cut {
+            return data;
+        }
+        let previous = places[places.len() - 1].1;
+        places.push((0, last));
+        data.extend(Mxf::partition(4, [last, previous, last, 0, 0], false));
+        if !self.index.is_empty() {
+            data.extend(self.segment());
+        }
+        if end == MxfEnd::Complete {
+            let mut list = Vec::new();
+            for (body, place) in places {
+                list.extend(u32::to_be_bytes(body));
+                list.extend((place as u64).to_be_bytes());
+            }
+            let size = (list.len() + 24) as u32;
+            list.extend(size.to_be_bytes());
+            data.extend(Mxf::klv([2, 5, 1, 1, 0x0d, 1, 2, 1, 1, 0x11, 1, 0], &list));
+        }
+        data
+    }
+}
+
 /// What frames of DV that are made here are like.
 #[derive(Debug, Clone, Copy)]
 pub struct Dv {

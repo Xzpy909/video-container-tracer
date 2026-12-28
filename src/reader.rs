@@ -2,7 +2,7 @@ use std::io::{Read, Seek};
 
 use crate::source::Source;
 use crate::ts::layout::Layout;
-use crate::{Result, Track, asf, avi, dv, flv, ogg, ps, raw, rm, server, ts};
+use crate::{Result, Track, asf, avi, dv, flv, mxf, ogg, ps, raw, rm, server, ts};
 
 /// The formats that this crate reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -37,6 +37,9 @@ pub enum Format {
     Gxf,
     /// LXF of the servers of Leitch and Harris.
     Lxf,
+    /// MXF, from professional cameras, broadcasters, editing programs and digital
+    /// cinema.
+    Mxf,
 }
 
 impl Format {
@@ -64,6 +67,9 @@ impl Format {
         }
         if dv::detect(start) {
             return Some(Format::Dv);
+        }
+        if mxf::detect(start) {
+            return Some(Format::Mxf);
         }
         let layout = Layout::detect(start);
         let format = layout.map(|layout| layout.format());
@@ -94,6 +100,7 @@ enum Demuxer<R> {
     Ogg(Box<ogg::Demuxer<R>>),
     Dv(Box<dv::Demuxer<R>>),
     Server(Box<server::Demuxer<R>>),
+    Mxf(Box<mxf::Demuxer<R>>),
 }
 
 /// Calls a method of the demuxer.
@@ -110,6 +117,7 @@ macro_rules! demuxer {
             Demuxer::Ogg($demuxer) => $call,
             Demuxer::Dv($demuxer) => $call,
             Demuxer::Server($demuxer) => $call,
+            Demuxer::Mxf($demuxer) => $call,
         }
     };
     (ref $reader:expr, $demuxer:ident => $call:expr) => {
@@ -124,6 +132,7 @@ macro_rules! demuxer {
             Demuxer::Ogg($demuxer) => $call,
             Demuxer::Dv($demuxer) => $call,
             Demuxer::Server($demuxer) => $call,
+            Demuxer::Mxf($demuxer) => $call,
         }
     };
 }
@@ -141,6 +150,10 @@ pub struct Packet {
     /// order in which they are shown. Only key packets have it then, and
     /// `decode_time` is there for the others. The same goes for H.264 and HEVC in
     /// ASF, unless the file has the times when they are shown.
+    ///
+    /// In MXF, H.264 without an index has this only for key packets. What comes before
+    /// the start of the program has a time before 0. If there is a picture for each
+    /// eye, both have the same time.
     ///
     /// The first packets of Opus in Ogg can have a time before 0, because all of
     /// what is decoded from there is thrown away.
@@ -218,6 +231,9 @@ impl<R: Read + Seek> Reader<R> {
                 let demuxer = server::Demuxer::open(source, format)?;
                 (format, Demuxer::Server(Box::new(demuxer)))
             }
+            Some(format @ Format::Mxf) => {
+                (format, Demuxer::Mxf(Box::new(mxf::Demuxer::open(source)?)))
+            }
             Some(format @ (Format::MpegPs | Format::VideoCd)) => {
                 let demuxer = ps::Demuxer::open(source, format)?;
                 (format, Demuxer::Ps(Box::new(demuxer)))
@@ -248,8 +264,7 @@ impl<R: Read + Seek> Reader<R> {
         demuxer!(ref self, demuxer => demuxer.tracks())
     }
 
-    /// The programs that the tracks belong to. Only files of
-    /// the MPEG family have any.
+    /// The programs that the tracks belong to. Only files of the MPEG family have any.
     pub fn programs(&self) -> &[Program] {
         match &self.demuxer {
             Demuxer::Ts(demuxer) => demuxer.programs(),
@@ -261,7 +276,8 @@ impl<R: Read + Seek> Reader<R> {
             | Demuxer::Rm(_)
             | Demuxer::Ogg(_)
             | Demuxer::Dv(_)
-            | Demuxer::Server(_) => &[],
+            | Demuxer::Server(_)
+            | Demuxer::Mxf(_) => &[],
         }
     }
 
