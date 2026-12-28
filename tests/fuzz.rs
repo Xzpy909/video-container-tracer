@@ -17,7 +17,9 @@ use std::{env, fs, panic, thread};
 
 use common::{
     Asf, Avi, AviIndex, Dv, Flv, Gxf, Lxf, Mxf, MxfEnd, NUT_INDEX, Nut, Ogg, ProgramStream, Pva,
-    Rm, Stream, Ty, Wtv, archive, media_type, mp2, mpeg2, pes, pes_with_extension, protected,
+    Rm, Smacker, Stream, Ty, Wtv, anim, anim_frame, anim_header, anim_sound, archive, bink, flic,
+    flic_chunk, flic_picture, iff_chunk, media_type, mp2, mpeg2, pes, pes_with_extension,
+    protected,
 };
 use video_container_tracer::{Codec, Error, Format, Reader};
 
@@ -929,6 +931,121 @@ fn made_up_y4m(random: &mut Random) -> Vec<u8> {
     data
 }
 
+/// Contents with their size before them, which can be wrong.
+fn sized(random: &mut Random, added: usize) -> Vec<u8> {
+    let data = vec![random.below(256) as u8; random.below(60)];
+    let size = [data.len() + added, random.below(1000)][usize::from(random.below(20) == 0)];
+    [&(size as u32).to_le_bytes(), &data[..]].concat()
+}
+
+fn made_up_bink(random: &mut Random) -> Vec<u8> {
+    let sounds: Vec<(u16, u16, u32)> = (0..random.below(4) as u32)
+        .map(|id| (random.below(48_001) as u16, random.below(65536) as u16, id))
+        .collect();
+    let frames: Vec<(bool, Vec<u8>)> = (0..random.below(60))
+        .map(|_| {
+            let mut data: Vec<u8> = sounds.iter().flat_map(|_| sized(random, 0)).collect();
+            data.extend(vec![1; random.below(50)]);
+            (random.below(4) == 0, data)
+        })
+        .collect();
+    bink(b"bik"[random.below(3)], &sounds, &frames)
+}
+
+fn made_up_smacker(random: &mut Random) -> Vec<u8> {
+    let mut smacker = Smacker {
+        time: [0, 40, -4000, i32::MIN, i32::MAX][random.below(5)],
+        flags: random.below(8) as u32 & !1,
+        ..Smacker::default()
+    };
+    for sound in &mut smacker.sounds {
+        if random.below(3) == 0 {
+            *sound = ((random.below(256) << 24) | random.below(48_000)) as u32;
+        }
+    }
+    for _ in 0..random.below(60) {
+        let has = [random.below(256), random.below(8)][random.below(2)] as u8;
+        let mut data = Vec::new();
+        if has & 1 != 0 {
+            let size = 1 + random.below(20);
+            data.push(size as u8);
+            data.extend((1..size * 4).map(|_| random.below(256) as u8));
+        }
+        for sound in 1..8 {
+            if has >> sound & 1 != 0 {
+                data.extend(sized(random, 4));
+            }
+        }
+        data.resize(data.len().next_multiple_of(4) + random.below(5) * 4, 7);
+        smacker.frames.push((random.below(4) == 0, has, data));
+    }
+    smacker.write()
+}
+
+fn made_up_flic(random: &mut Random) -> Vec<u8> {
+    let mut colors = vec![1, 0, 0, 0];
+    colors.resize(4 + 768, 1);
+    let mut chunks = Vec::new();
+    for _ in 0..1 + random.below(40) {
+        let data = vec![random.below(256) as u8; random.below(80)];
+        let mut chunk = match random.below(5) {
+            0 => flic_picture(&[(4, &colors), (15, &data)]),
+            1 | 2 => flic_picture(&[(7, &data)]),
+            3 => flic_chunk(0xf100, &data),
+            _ => {
+                let chunk = flic_chunk(0xaaaa, &data);
+                [&chunk[..], &[0; 16]].concat()
+            }
+        };
+        if random.below(10) == 0 {
+            chunk[random.below(2)] = random.below(256) as u8;
+        }
+        chunks.push(chunk);
+    }
+    let kind = [0xaf11, 0xaf12, 0xaf44][random.below(3)];
+    let count = chunks.len() as u16;
+    let mut data = flic(kind, count - 1, random.below(3) as u32 * 40, &chunks);
+    if random.below(4) == 0 {
+        data.drain(12..128);
+    }
+    data
+}
+
+fn made_up_anim(random: &mut Random) -> Vec<u8> {
+    const NAMES: [&[u8; 4]; 8] = [
+        b"BODY", b"CMAP", b"DLTA", b"DLTA", b"SBDY", b"SBDY", b"DPAN", b"ANSQ",
+    ];
+    let mut frames = Vec::new();
+    for number in 0..1 + random.below(40) {
+        let mut chunks = Vec::new();
+        if number == 0 {
+            let rate = [0, 11025, u32::MAX][random.below(3)];
+            chunks.extend([anim_header(), anim_sound(random.below(3) as u8, rate)]);
+        }
+        for _ in 0..random.below(5) {
+            let data = vec![random.below(5) as u8; random.below(80)];
+            chunks.push(iff_chunk(NAMES[random.below(8)], &data));
+        }
+        let time = [None, Some(0), Some(6), Some(u32::MAX)][random.below(4)];
+        frames.push(anim_frame(time, &chunks));
+        if random.below(20) == 0 {
+            let size = random.below(3000) as u32;
+            let last = frames.last_mut().unwrap();
+            last[4..8].copy_from_slice(&size.to_be_bytes());
+        }
+    }
+    anim(&frames)
+}
+
+fn made_up_animation(random: &mut Random) -> Vec<u8> {
+    match random.below(4) {
+        0 => made_up_bink(random),
+        1 => made_up_smacker(random),
+        2 => made_up_flic(random),
+        _ => made_up_anim(random),
+    }
+}
+
 fn damage(random: &mut Random, data: &mut Vec<u8>) {
     let end = match random.below(3) {
         0 => data.len().min(1000),
@@ -997,7 +1114,10 @@ fn read_some(random: &mut Random, data: Vec<u8>) {
             // Samples of 20 bits become larger.
             let track = &reader.tracks()[packet.track];
             let is_pcm = track.codec() == Codec::Pcm;
-            total += packet.data.len() * if is_pcm { 5 } else { 6 };
+            // Smacker has the whole palette in each packet.
+            let is_smacker = track.codec() == Codec::SmackerVideo;
+            let added = if is_smacker { 769 } else { 0 };
+            total += (packet.data.len() - added) * if is_pcm { 5 } else { 6 };
         }
         // Every byte is only used once. Start codes can be longer than what was
         // there before.
@@ -1014,7 +1134,7 @@ fn read_some(random: &mut Random, data: Vec<u8>) {
 
 fn round(seed: u64, clips: &[Vec<u8>]) -> Duration {
     let mut random = Random::new(seed);
-    let mut data = match random.below(16 * clips.len()) {
+    let mut data = match random.below(17 * clips.len()) {
         index if index < clips.len() => clips[index].clone(),
         index if index < 2 * clips.len() => made_up_program(&mut random),
         index if index < 3 * clips.len() => made_up_avi(&mut random),
@@ -1030,6 +1150,7 @@ fn round(seed: u64, clips: &[Vec<u8>]) -> Duration {
         index if index < 13 * clips.len() => made_up_recording(&mut random),
         index if index < 14 * clips.len() => made_up_nut(&mut random),
         index if index < 15 * clips.len() => made_up_y4m(&mut random),
+        index if index < 16 * clips.len() => made_up_animation(&mut random),
         // Larger than the others.
         index if index % 8 == 0 => made_up_dv(&mut random),
         _ => made_up_lxf(&mut random),

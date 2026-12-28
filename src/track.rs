@@ -158,6 +158,32 @@ pub enum Codec {
     /// significant byte first. In Y4M, the [configuration](Track::config) is the first
     /// line of the file, which has more details.
     Uncompressed,
+    /// Bink of version 1.x. [`Track::fourcc`] has the version, such as `BIKi`. The
+    /// [configuration](Track::config) is the flags from the header, in 32 bits with the
+    /// lowest byte first.
+    BinkVideo,
+    /// Smacker. [`Track::fourcc`] is `SMK2` or `SMK4`. The
+    /// [configuration](Track::config) is as in FFmpeg: the sizes of the four Huffman
+    /// trees after unpacking, as in the header, and then the trees.
+    ///
+    /// Packets are as in FFmpeg too: a byte with 1 if the palette changes and 2 if the
+    /// picture is a key, then the palette with red, green and blue of all 256 colors,
+    /// and then the picture.
+    SmackerVideo,
+    /// FLI and FLC of Autodesk Animator. A packet is the whole chunk of a picture,
+    /// from its size on, and the [configuration](Track::config) is the header of the
+    /// file. That has 128 bytes, or 12 in some games. These have 64 levels of each
+    /// color, as FLI.
+    Flic,
+    /// Pictures of the Amiga (`ILBM`) and changes of them. A packet is what
+    /// the `FORM` chunk of a picture contains, from `ILBM` on.
+    ///
+    /// If there is a [configuration](Track::config), it is the contents of `ANSQ`: pairs of
+    /// numbers with 16 bits, the highest byte first. The first is the number of a
+    /// picture, from 1 on, and the second is how long to show it, in 1/60 seconds.
+    /// Players of the time showed the pictures in this order. If the second number is
+    /// 65535, they went on from the entry that the first one tells.
+    Anim,
     /// AAC. If there is a [configuration](Track::config), packets are frames
     /// without a header. Otherwise each one starts with an ADTS header.
     Aac,
@@ -213,6 +239,15 @@ pub enum Codec {
     /// RealAudio Lossless. The [configuration](Track::config) is the whole header
     /// from `LSD:` on.
     Ralf,
+    /// Bink audio that uses the DCT. Packets start with their size after decoding, in 32
+    /// bits with the lowest byte first. The same goes for the other two. In Bink, the
+    /// [configuration](Track::config) is the four letters with the version, because sound
+    /// in version `BIKb` is different.
+    BinkAudioDct,
+    /// Bink audio that uses the RDFT.
+    BinkAudioRdft,
+    /// Sound of Smacker, with Huffman codes.
+    SmackerAudio,
     /// ADPCM of Flash.
     FlashAdpcm,
     #[allow(missing_docs)]
@@ -291,11 +326,13 @@ impl Codec {
             | MsMpeg4V1 | MsMpeg4V2 | MsMpeg4V3 | Wmv1 | Wmv2 | Wmv3 | H263 | Vp8 | Vp9 | Mjpeg
             | Dv | Theora | Dirac | Uncompressed | SorensonH263 | Vp6 | Vp6Alpha | ScreenVideo
             | ScreenVideo2 | Rv10 | Rv20 | Rv30 | Rv40 | Jpeg2000 | DnxHd | ProRes | CineForm
-            | CanopusHq | CanopusHqx | Ffv1 => TrackKind::Video,
+            | CanopusHq | CanopusHqx | Ffv1 | BinkVideo | SmackerVideo | Flic | Anim => {
+                TrackKind::Video
+            }
             Aac | AacLatm | Mp3 | Ac3 | Eac3 | Ac4 | Dts | TrueHd | Opus | Pcm | Smpte302
             | Wma1 | Wma2 | WmaPro | WmaLossless | WmaVoice | Flac | Vorbis | Speex
             | Nellymoser | FlashAdpcm | ALaw | MuLaw | Ra144 | Ra288 | Cook | Sipr | Atrac3
-            | Ralf => TrackKind::Audio,
+            | Ralf | BinkAudioDct | BinkAudioRdft | SmackerAudio => TrackKind::Audio,
             Pgs | TextSt | DvbSubtitle | Teletext | DvdSubtitle | SvcdSubtitle | CvdSubtitle
             | Xsub | SubtitleFile | Text | Ssa | Kate | Cea608 | Cea708 => TrackKind::Subtitle,
             Vbi | Ancillary | Other => TrackKind::Other,
@@ -401,6 +438,8 @@ impl Track {
     /// For FLV it is 8 for sound, 9 for video and 18 for text. If the track has a
     /// number other than 0, that follows it, such as `0x801`.
     ///
+    /// For Bink and Smacker it is the number of the sound track, and 0 for the video.
+    ///
     /// For sound inside DV it is the same as that of the video.
     pub fn id(&self) -> u32 {
         self.id
@@ -430,8 +469,9 @@ impl Track {
 
     /// The four letters that stand for the codec of a video track in AVI, OGM, ASF,
     /// WTV or DVR-MS, such as `DX50`, or of a track in FLV with Enhanced RTMP, such as
-    /// `hvc1`, or in RealMedia, such as `cook`. In NUT all kinds of tracks can have them,
-    /// and those for uncompressed contents have numbers among them.
+    /// `hvc1`, or in RealMedia, such as `cook`. For Bink and Smacker, it is the start of
+    /// the file, which has the version. In NUT all kinds of tracks can have them, and those
+    /// for uncompressed contents have numbers among them.
     pub fn fourcc(&self) -> Option<[u8; 4]> {
         self.fourcc
     }

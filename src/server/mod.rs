@@ -60,7 +60,7 @@ impl Clock {
 }
 
 /// So many times `scale / rate` seconds, in nanoseconds.
-fn scaled(units: i64, scale: u32, rate: u32) -> i64 {
+pub(crate) fn scaled(units: i64, scale: u32, rate: u32) -> i64 {
     let rate = i128::from(rate);
     let time = i128::from(units) * i128::from(scale) * 1_000_000_000;
     let time = (time + rate / 2).div_euclid(rate);

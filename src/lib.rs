@@ -23,6 +23,8 @@
 //! - Recordings of TiVo (`.ty`, `.tmf`), and what the encrypted ones (`.TiVo`) contain
 //! - NUT of FFmpeg and MPlayer (`.nut`)
 //! - Y4M, which is uncompressed video (`.y4m`)
+//! - Bink and Smacker, the formats of films in games (`.bik`, `.smk`)
+//! - FLIC of Autodesk Animator (`.fli`, `.flc`), and ANIM of the Amiga (`.anim`), also with sound
 //!
 //! It is written from the public specifications: ISO/IEC 11172-1 and 13818-1
 //! (ITU-T H.222.0), ETSI EN 300 468, the AVI RIFF File Reference and the OpenDML
@@ -31,8 +33,8 @@
 //! SMPTE ST 314 and ST 370 for DV, SMPTE ST 360 and RDD 14 for GXF, SMPTE ST 377-1
 //! and those that go with it for MXF, and those of
 //! the codecs, as far as they tell where a picture or a frame of sound starts and ends.
-//! RealVideo, RealAudio, OGM, LXF, TiVo, WTV, DVR-MS, Y4M and what FFmpeg adds to NUT
-//! have none that is public, so what is known about them is from others.
+//! RealVideo, RealAudio, OGM, LXF, TiVo, WTV, DVR-MS, Bink, Smacker, Y4M and what FFmpeg
+//! adds to NUT have none that is public, so what is known about them is from others.
 //!
 //! All times and durations are in nanoseconds.
 //!
@@ -58,6 +60,7 @@
 //! # }
 //! ```
 
+mod animation;
 mod asf;
 mod avi;
 mod bits;

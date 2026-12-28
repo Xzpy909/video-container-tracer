@@ -8,18 +8,20 @@ It is for the formats that [mkv-tracer](https://github.com/Xzpy909/mkv-tracer) a
 [mp4-tracer](https://github.com/Xzpy909/mp4-tracer) do not read. So far these are
 the MPEG family (transport streams, program streams, Video CDs and raw video),
 AVI, FLV, ASF (WMV and WMA), RealMedia, Ogg (OGV and OGM), raw DV, GXF, LXF,
-MXF, and recordings of Windows Media Center (WTV and DVR-MS), TiVo, Topfield and PVA.
+MXF, recordings of Windows Media Center (WTV and DVR-MS), TiVo, Topfield and PVA,
+animations of games and early computers (Bink, Smacker, FLIC and Amiga ANIM), and NUT
+and Y4M of FFmpeg and other free programs.
 It is written from the public specifications: ISO/IEC 11172-1 and 13818-1
 (ITU-T H.222.0), ETSI EN 300 468, the
 AVI RIFF File Reference and the OpenDML extensions, Adobe's specification of FLV,
 Enhanced RTMP, the Advanced Systems Format Specification, the RealMedia File Format,
 RFC 3533 for Ogg, IEC 61834 and SMPTE ST 314 and ST 370 for DV, SMPTE ST 360 and
-RDD 14 for GXF, SMPTE ST 377-1 and those that go with it for MXF, and those of the
-codecs. RealVideo and RealAudio have none that is
+RDD 14 for GXF, SMPTE ST 377-1 and those that go with it for MXF, the NUT Open Container
+Format, and those of the codecs. RealVideo and RealAudio have none that is
 public. What is needed of them here is known from FFmpeg and others who worked it out.
 OGM and LXF never had one either, so these parts follow real files, and those of
-ogmtools or what FFmpeg knows. The same goes for TiVo, PVA and WTV, and for what DVR-MS
-adds to ASF.
+ogmtools or what FFmpeg knows. The same goes for TiVo, PVA, WTV, Bink, Smacker and Y4M,
+and for what DVR-MS adds to ASF and FFmpeg to NUT.
 
 ## What works
 
@@ -353,7 +355,104 @@ What is left out:
 
 PVA has no subtitles or teletext.
 
+### Bink and Smacker
+
+| | |
+|---|---|
+| Files | `.bik` of versions 1.x, also inside of SMUSH, and `.smk`, also cut off |
+| Video | Bink and Smacker, with what their decoders need from the header. The palette of Smacker is complete in each packet |
+| Sound | Bink audio (DCT and RDFT), Smacker audio, uncompressed. All tracks, such as those for several languages |
+| Times | Of every picture, and of sound by counting its samples |
+| Seeking | To the last key picture before a time. In most files, only the first picture is a key |
+
+The sound is often up to a second earlier in the file than its pictures. After seeking,
+reading starts early enough for it.
+
+What is left out:
+
+- Bink 2 (`.bk2`), and files with Bink audio only (`.binka`)
+- The last picture of some Smacker files, which leads back to the start for repeating
+
+### FLIC and ANIM
+
+| | |
+|---|---|
+| Files | `.fli`, `.flc` and `.flx`, also with the short header of some games, and `.anim` of the Amiga. Both also cut off or with damaged parts |
+| Video | FLIC with 256 or more colors. ANIM with all its kinds of changes, as they are in the file |
+| Sound | Uncompressed. In ANIM, both channels are put in turn |
+| Times | Of every picture |
+| Seeking | To the last whole picture before a time, which in most files is the first one |
+
+What is left out:
+
+- The pictures at the end that lead back to the start for repeating, if the file tells
+  that there are some
+- Some ANIM files have a list with the order of the pictures (`ANSQ`), so that parts
+  repeat or go backwards. Packets are in the order of the file, with the times from there.
+  The list is in `Track::config`.
+- Sound in ANIM that is compressed
+- If the file does not tell how long a picture lasts, this is a guess: 1/14 seconds in
+  FLIC, and 1/15 in ANIM
+
+### NUT
+
+| | |
+|---|---|
+| Files | `.nut` of FFmpeg and MPlayer, in versions 3 and 4, also without syncpoints (for pipes), without an index, cut off, or with damaged parts |
+| Video | H.264, HEVC, AV1, VP8, VP9, MPEG-1, MPEG-2, MPEG-4 Part 2, Theora, FFV1, Motion JPEG, JPEG 2000, uncompressed, and others by their four letters |
+| Sound | AAC, MP2, MP3, AC-3, E-AC-3, DTS, Opus, Vorbis, FLAC, A-law, uncompressed, and others by their number or four letters |
+| Subtitles | SSA and ASS, text, DVB subtitles |
+| Times | Of every packet, from the first picture or sound on |
+| Seeking | To the last key packet before a time, without the index |
+| Also | Languages and names of tracks, the shape of the pixels, and which samples at the start and end are not for listening |
+
+If a file has no syncpoints, opening goes through the whole file.
+
+What is left out:
+
+- Files of drafts from before version 3
+- `decode_time`, because the files do not have it. The packets are in the order of
+  decoding.
+- Titles and other metadata, and chapters
+- When a subtitle ends
+- Palettes and new configurations that FFmpeg can store next to a frame
+- The size of blocks of WMA and ADPCM, which NUT does not have. Decoders of these need it.
+
+### Y4M
+
+| | |
+|---|---|
+| Files | `.y4m`, also cut off, with damaged parts, or with parameters for single pictures |
+| Video | Uncompressed, in all layouts that FFmpeg writes: 4:2:0, 4:1:1, 4:2:2, 4:4:4 also with transparency, and gray, with 8 to 16 bits |
+| Times | From the number of the picture and the rate in the header. Without a rate, it is 25 pictures per second |
+| Seeking | To any picture |
+
+`Track::fourcc` tells the layout, and `Track::config` is the first line of the file, with
+all details. If the pictures are not at equal distances, opening goes through the whole file.
+
+What is left out:
+
+- The parameters of single pictures, such as which field comes first
+- If another file with another size or layout follows in the same file, only the first
+  one is read correctly
+
 ### Tests with real files
+
+NUT was tried with 5 public files and Y4M with 3. No others were found. In two NUT files and
+two Y4M files, the contents and times of all 5,200 packets are the same as in FFmpeg, and
+seeking finds the right places. FFmpeg does not finish reading a third NUT file, so its
+only picture was not compared, and the third Y4M file has only the start of a picture. The
+last two NUT files are drafts, which are not supported. The other codecs and layouts were
+compared with files made by FFmpeg, and damaged parts were tested with files made by hand.
+
+Bink was tried with 44 public files, Smacker with 8, FLIC with 21, and ANIM with 53, of
+which 15 have sound. The packets are the same as in FFmpeg, except where that stops early or
+leaves out something: all but the first of 997 pictures in a FLIC file, what follows a
+damaged part in another, and all sound in ANIM. The times are the same too, except where the
+file has none, and in ANIM files whose first picture has no time or where FFmpeg does not
+find it. The sound in ANIM lasts as long as its pictures. Seeking finds the right places. Sound
+in FLIC, version `k` of Bink, and uncompressed sound in Smacker were only tested
+with files made by hand.
 
 WTV was tried with 14 public files and DVR-MS with 20, up to 1 GB large. The contents of
 all 526,000 packets of sound and video are the same as in FFmpeg, except that FFmpeg divides
@@ -474,8 +573,8 @@ cargo run --release --example packets -- clip.ts
 4. **Older web formats:** RealMedia and Ogg video (done)
 5. **Cameras and studios:** MXF, GXF, LXF, raw DV (done)
 6. **TV recordings:** WTV, DVR-MS, TiVo, Topfield, PVA (done)
-7. **Raw video:** NUT, Y4M
-8. **Games and history:** Bink, Smacker, CRI, PSP, NSV, VIVO, FLIC, Amiga ANIM
+7. **Raw video:** NUT, Y4M (done)
+8. **Games and history:** Bink, Smacker, FLIC, Amiga ANIM (done), CRI, PSP, NSV, VIVO
 
 `Reader`, `Track` and `Packet` are the same for all formats. What is special about
 a format is in a folder of its own, such as `src/ts` and `src/ps`. `src/frames`
@@ -483,6 +582,8 @@ divides streams into pictures and frames of sound, and `src/pes.rs` reads PES
 packets. `src/windows.rs` has the headers and codec names of Windows, which are also
 in WMV. `src/dv` reads frames of DV and the sound in them, also for AVI, and
 `src/server` reads both GXF and LXF, and `src/media_center` both WTV and DVR-MS.
+`src/animation` reads Bink, Smacker, FLIC and ANIM.
+`src/nut` and `src/y4m.rs` share nothing with the others but the names of codecs.
 `src/pva.rs` and `src/tivo` only find the packets of their formats, and `src/ps` does the
 rest. `src/lengths.rs` converts H.264, HEVC and VVC that are stored as in MP4.
 
@@ -492,14 +593,15 @@ rest. `src/lengths.rs` converts H.264, HEVC and VVC that are stored as in MP4.
 `tests/data/generate.sh` from synthetic pictures and sound, and are compared with
 what FFmpeg reads from them. `tests/structure.rs` and `tests/program_stream.rs`
 build streams by hand for what FFmpeg does not write, and so do `tests/dv.rs`,
-`tests/server.rs`, `tests/mxf.rs`, `tests/recorders.rs` and `tests/media_center.rs`. One
+`tests/server.rs`, `tests/mxf.rs`, `tests/recorders.rs`, `tests/media_center.rs`,
+`tests/animation.rs`, `tests/nut.rs` and `tests/y4m.rs`. One
 clip, `clip.ogm`, comes from
 ogmtools.
 
 Larger tests run on request. This one makes 41 files with FFmpeg, with many codecs
 and layouts, 15 AVI files, 11 FLV files, 9 ASF files, 4 RealMedia files,
-6 Ogg files, 4 DV files, 3 GXF files
-11 MXF files and 4 WTV files, and compares every packet. It also seeks in longer files, and needs
+6 Ogg files, 4 DV files, 3 GXF files,
+11 MXF files, 4 WTV files, 12 NUT files and 13 Y4M files, and compares every packet. It also seeks in longer files, and needs
 2.5 GB for a large one:
 
 ```sh

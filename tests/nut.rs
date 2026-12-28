@@ -118,7 +118,7 @@ fn movie(flags: Option<u64>) -> Nut {
         nut.frame(
             0,
             shown + 100,
-            u64::from(is_key) * KEY | Nut::ELIDED,
+            (u64::from(is_key) * KEY) | Nut::ELIDED,
             &picture,
         );
         nut.frame(1, time * 8, KEY, &[number as u8; 1600]);
