@@ -1,7 +1,8 @@
 use std::io::{Read, Seek};
 
-use crate::ts::{Demuxer, layout::Layout};
-use crate::{Result, Track};
+use crate::source::Source;
+use crate::ts::layout::Layout;
+use crate::{Result, Track, avi, ts};
 
 /// The formats that this crate reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -13,6 +14,8 @@ pub enum Format {
     /// An MPEG transport stream with a time before each packet, as on Blu-ray
     /// discs and from AVCHD cameras.
     M2ts,
+    /// AVI, also with the extensions of OpenDML and DivX.
+    Avi,
 }
 
 impl Format {
@@ -20,6 +23,9 @@ impl Format {
     /// all of a smaller file, and more if there may be something else before the
     /// contents.
     pub fn detect(start: &[u8]) -> Option<Format> {
+        if avi::detect(start) {
+            return Some(Format::Avi);
+        }
         Layout::detect(start).map(|layout| layout.format())
     }
 }
@@ -33,6 +39,28 @@ pub struct Reader<R> {
     demuxer: Demuxer<R>,
 }
 
+/// What reads each format.
+enum Demuxer<R> {
+    Ts(Box<ts::Demuxer<R>>),
+    Avi(Box<avi::Demuxer<R>>),
+}
+
+/// Calls a method of the demuxer.
+macro_rules! demuxer {
+    ($reader:expr, $demuxer:ident => $call:expr) => {
+        match &mut $reader.demuxer {
+            Demuxer::Ts($demuxer) => $call,
+            Demuxer::Avi($demuxer) => $call,
+        }
+    };
+    (ref $reader:expr, $demuxer:ident => $call:expr) => {
+        match &$reader.demuxer {
+            Demuxer::Ts($demuxer) => $call,
+            Demuxer::Avi($demuxer) => $call,
+        }
+    };
+}
+
 /// A picture, a frame of sound, a subtitle or something else.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -41,10 +69,15 @@ pub struct Packet {
     pub track: usize,
     /// When to show or play it, from the start of the file. This is `None` if
     /// the file does not tell. Video then goes on at the usual pace.
+    ///
+    /// AVI does not tell it for H.264, HEVC and VC-1, unless pictures are in the
+    /// order in which they are shown. Only key packets have it then, and
+    /// `decode_time` is there for the others.
     pub time: Option<i64>,
     /// When to decode it, if that is different from `time`.
     pub decode_time: Option<i64>,
-    /// How long it lasts. This is only known for sound.
+    /// How long it lasts. This is known for sound, for XSUB subtitles, and for
+    /// video in AVI.
     pub duration: Option<i64>,
     /// How much of the start of the decoded sound to throw away.
     pub trim_start: i64,
@@ -78,11 +111,23 @@ pub struct Program {
 impl<R: Read + Seek> Reader<R> {
     /// Opens a file and finds its tracks. For that it reads up to 8 MB at the
     /// start, and up to as much at the end to find out how long it is.
+    ///
+    /// For AVI it reads the index. If that is missing or damaged, it goes through
+    /// the whole file, which can take a while.
     pub fn open(reader: R) -> Result<Reader<R>> {
-        let demuxer = Demuxer::open(reader)?;
+        let mut source = Source::new(reader)?;
+        let mut start = [0; 16];
+        source.read_at(0, &mut start)?;
+        if avi::detect(&start) {
+            return Ok(Reader {
+                format: Format::Avi,
+                demuxer: Demuxer::Avi(Box::new(avi::Demuxer::open(source)?)),
+            });
+        }
+        let demuxer = ts::Demuxer::open(source)?;
         Ok(Reader {
             format: demuxer.format(),
-            demuxer,
+            demuxer: Demuxer::Ts(Box::new(demuxer)),
         })
     }
 
@@ -96,17 +141,20 @@ impl<R: Read + Seek> Reader<R> {
     /// In recordings of broadcasts, tracks can appear in the middle. They are
     /// added to the end when [`Reader::next_packet`] gets there.
     pub fn tracks(&self) -> &[Track] {
-        self.demuxer.tracks()
+        demuxer!(ref self, demuxer => demuxer.tracks())
     }
 
-    /// The programs that the tracks belong to.
+    /// The programs that the tracks belong to. AVI has none.
     pub fn programs(&self) -> &[Program] {
-        self.demuxer.programs()
+        match &self.demuxer {
+            Demuxer::Ts(demuxer) => demuxer.programs(),
+            Demuxer::Avi(_) => &[],
+        }
     }
 
     /// How long the file plays, if that could be found out.
     pub fn duration(&self) -> Option<i64> {
-        self.demuxer.duration()
+        demuxer!(ref self, demuxer => demuxer.duration())
     }
 
     /// Chooses the tracks for [`Reader::next_packet`] from here on. Without
@@ -115,7 +163,7 @@ impl<R: Read + Seek> Reader<R> {
     /// Choosing a track in the middle of the file may not start with a key
     /// packet, unless there is a [`Reader::seek`] afterwards.
     pub fn select(&mut self, tracks: &[usize]) {
-        self.demuxer.select(tracks);
+        demuxer!(self, demuxer => demuxer.select(tracks));
     }
 
     /// Reads the next packet of the selected tracks, or `None` at the end. Each
@@ -124,7 +172,7 @@ impl<R: Read + Seek> Reader<R> {
     /// Damaged parts are skipped, and packets that lack something because of it
     /// are [marked](Packet::is_damaged). So the only error is [`Error::Io`](crate::Error::Io).
     pub fn next_packet(&mut self) -> Result<Option<Packet>> {
-        self.demuxer.next_packet()
+        demuxer!(self, demuxer => demuxer.next_packet())
     }
 
     /// Goes to the last place at or before a time where decoding can start. This
@@ -137,7 +185,7 @@ impl<R: Read + Seek> Reader<R> {
     ///
     /// Reset the decoders after this. If it fails, seek again before reading on.
     pub fn seek(&mut self, time: i64) -> Result<()> {
-        self.demuxer.seek(time)
+        demuxer!(self, demuxer => demuxer.seek(time))
     }
 }
 

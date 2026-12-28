@@ -1,12 +1,18 @@
 //! Tracks and what the file tells about them.
 
 /// A video, audio, subtitle or other track.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Track {
     pub(crate) id: u32,
     pub(crate) program: u16,
     pub(crate) stream_type: u8,
     pub(crate) codec: Codec,
+    /// For [`Codec::Other`], if the file tells.
+    pub(crate) other_kind: Option<TrackKind>,
+    pub(crate) fourcc: Option<[u8; 4]>,
+    pub(crate) format_tag: Option<u16>,
+    pub(crate) windows_format: Option<Vec<u8>>,
+    pub(crate) name: Option<String>,
     pub(crate) config: Option<Vec<u8>>,
     pub(crate) video: Option<VideoInfo>,
     pub(crate) audio: Option<AudioInfo>,
@@ -33,11 +39,12 @@ pub enum TrackKind {
 }
 
 /// How the contents of a track are coded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[non_exhaustive]
 pub enum Codec {
     /// H.264. Packets are NAL units with start codes (Annex B), and the
-    /// parameter sets are among them. The same goes for HEVC and VVC.
+    /// parameter sets are among them, or for some AVI files in the
+    /// [configuration](Track::config). The same goes for HEVC and VVC.
     H264,
     /// The pictures for the second eye of 3D video, as Blu-ray discs have them
     /// in a track of their own.
@@ -55,9 +62,37 @@ pub enum Codec {
     Mpeg2Video,
     /// MPEG-4 Part 2.
     Mpeg4Video,
-    /// VC-1, the Advanced Profile with start codes.
+    /// VC-1, the Advanced Profile with start codes. In AVI, these can be missing
+    /// at the start of a packet.
     Vc1,
-    /// AAC. Each packet starts with an ADTS header.
+    /// Microsoft's first version of MPEG-4, which is not the same as Part 2.
+    MsMpeg4V1,
+    #[allow(missing_docs)]
+    MsMpeg4V2,
+    /// Also known as DivX 3.
+    MsMpeg4V3,
+    /// Windows Media Video 7.
+    Wmv1,
+    /// Windows Media Video 8.
+    Wmv2,
+    /// Windows Media Video 9, which is VC-1 in the Simple or Main Profile. The
+    /// sequence header is the [configuration](Track::config).
+    Wmv3,
+    #[allow(missing_docs)]
+    H263,
+    #[allow(missing_docs)]
+    Vp8,
+    #[allow(missing_docs)]
+    Vp9,
+    /// Motion JPEG. The Huffman tables can be missing, and are the usual ones
+    /// then.
+    Mjpeg,
+    /// DV. The packets can contain sound too.
+    Dv,
+    /// Uncompressed pictures. [`Track::windows_format`] has the details.
+    Uncompressed,
+    /// AAC. If there is a [configuration](Track::config), packets are frames
+    /// without a header. Otherwise each one starts with an ADTS header.
     Aac,
     /// AAC in LATM, with a LOAS header at the start of each packet.
     AacLatm,
@@ -90,8 +125,16 @@ pub enum Codec {
     /// Teletext (ETSI EN 300 472), as it is in the PES packets.
     /// [`Track::subtitle_pages`] tells which pages there are.
     Teletext,
-    /// Everything else. [`Track::stream_type`] and [`Track::descriptors`] tell
-    /// more.
+    /// Subtitles of DivX files. Packets are as in the file, with the times as
+    /// text at the start. [`Track::fourcc`] is `DXSA` if the colors have
+    /// transparency, and otherwise `DXSB`.
+    Xsub,
+    /// A whole subtitle file, such as SRT or SSA, in a single packet. It has the
+    /// times. After each [seek](crate::Reader::seek), the packet comes again.
+    SubtitleFile,
+    /// Everything else. [`Track::stream_type`] and [`Track::descriptors`], or
+    /// [`Track::fourcc`] and [`Track::format_tag`], tell more.
+    #[default]
     Other,
 }
 
@@ -99,19 +142,20 @@ impl Codec {
     pub(crate) fn kind(self) -> TrackKind {
         use Codec::*;
         match self {
-            H264 | H264Mvc | Hevc | Vvc | Av1 | Mpeg1Video | Mpeg2Video | Mpeg4Video | Vc1 => {
-                TrackKind::Video
-            }
+            H264 | H264Mvc | Hevc | Vvc | Av1 | Mpeg1Video | Mpeg2Video | Mpeg4Video | Vc1
+            | MsMpeg4V1 | MsMpeg4V2 | MsMpeg4V3 | Wmv1 | Wmv2 | Wmv3 | H263 | Vp8 | Vp9 | Mjpeg
+            | Dv | Uncompressed => TrackKind::Video,
             Aac | AacLatm | Mp3 | Ac3 | Eac3 | Ac4 | Dts | TrueHd | Opus | Pcm | Smpte302 => {
                 TrackKind::Audio
             }
-            Pgs | TextSt | DvbSubtitle | Teletext => TrackKind::Subtitle,
+            Pgs | TextSt | DvbSubtitle | Teletext | Xsub | SubtitleFile => TrackKind::Subtitle,
             Other => TrackKind::Other,
         }
     }
 }
 
-/// What the first picture says about the video. It can change later.
+/// What the first picture or the header of the file says about the video. It can
+/// change later.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct VideoInfo {
@@ -124,7 +168,8 @@ pub struct VideoInfo {
     pub pixel_aspect: Option<(u32, u32)>,
 }
 
-/// What the first frame says about the sound. It can change later.
+/// What the first frame or the header of the file says about the sound. It can
+/// change later.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct AudioInfo {
@@ -192,21 +237,22 @@ pub struct Descriptor {
 }
 
 impl Track {
-    /// The number of the track in the file. For MPEG-TS this is the PID. Two
+    /// The number of the track in the file. For MPEG-TS this is the PID, and
+    /// for AVI the number of the stream. Two
     /// tracks have the same one if they are mixed, as TrueHD and AC-3 are on
     /// Blu-ray discs.
     pub fn id(&self) -> u32 {
         self.id
     }
 
-    /// The number of its [program](crate::Program).
+    /// The number of its [program](crate::Program), or 0 if there are none.
     pub fn program(&self) -> u16 {
         self.program
     }
 
     /// What it contains.
     pub fn kind(&self) -> TrackKind {
-        self.codec.kind()
+        self.other_kind.unwrap_or(self.codec.kind())
     }
 
     /// How the contents are coded.
@@ -215,8 +261,33 @@ impl Track {
     }
 
     /// The number that stands for the codec in the program map of MPEG-TS.
+    /// Otherwise 0.
     pub fn stream_type(&self) -> u8 {
         self.stream_type
+    }
+
+    /// The four letters that stand for the codec of a video track in AVI, such as
+    /// `DX50`.
+    pub fn fourcc(&self) -> Option<[u8; 4]> {
+        self.fourcc
+    }
+
+    /// The number that stands for the codec of an audio track in AVI
+    /// (`wFormatTag`), such as 0x55 for MP3.
+    pub fn format_tag(&self) -> Option<u16> {
+        self.format_tag
+    }
+
+    /// The format of a track in AVI, as decoders of Windows need it:
+    /// `BITMAPINFOHEADER` for video, `WAVEFORMATEX` for sound, and what comes
+    /// after them.
+    pub fn windows_format(&self) -> Option<&[u8]> {
+        self.windows_format.as_deref()
+    }
+
+    /// The name of the track, if the file tells.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
     }
 
     /// What the decoder needs before the first packet. Most codecs have it in

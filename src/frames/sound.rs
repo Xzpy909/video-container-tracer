@@ -11,9 +11,18 @@ pub(super) struct SoundFramer {
     pub buffer: Buffer,
     /// Whether the next frame starts where the last one ended.
     is_synced: bool,
-    /// The last time in the stream, and how long ago that is.
-    clock: Option<(u64, i64)>,
+    /// The last time in the stream.
+    clock: Option<Clock>,
     pub info: Option<AudioInfo>,
+}
+
+/// A time in the stream, how far after it the first frame started, and how long
+/// ago that is.
+#[derive(Clone, Copy)]
+struct Clock {
+    time: u64,
+    distance: u64,
+    delay: i64,
 }
 
 /// What is at the start of the data.
@@ -112,7 +121,11 @@ impl SoundFramer {
         let mark = self.buffer.mark_at(0);
         let (data, _) = self.buffer.take(header.size);
         if let Some(time) = mark.presentation {
-            self.clock = Some((time, 0));
+            self.clock = Some(Clock {
+                time,
+                distance: mark.distance,
+                delay: 0,
+            });
         }
         if self.info.is_none() || header.sample_rate > 0 {
             self.info = Some(AudioInfo {
@@ -126,15 +139,16 @@ impl SoundFramer {
         let mut frame = Frame::new(mark, data);
         frame.is_key = header.is_key;
         frame.duration = duration;
-        if let Some((time, delay)) = self.clock {
-            frame.presentation = Some(time);
-            frame.delay = delay;
+        if let Some(clock) = self.clock {
+            frame.presentation = Some(clock.time);
+            frame.distance = clock.distance;
+            frame.delay = clock.delay;
         }
         // Without a duration, the next frame has no time.
-        self.clock = self
-            .clock
-            .zip(duration)
-            .map(|((time, delay), duration)| (time, delay.saturating_add(duration)));
+        self.clock = self.clock.zip(duration).map(|(clock, duration)| Clock {
+            delay: clock.delay.saturating_add(duration),
+            ..clock
+        });
         frame
     }
 }

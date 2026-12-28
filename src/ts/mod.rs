@@ -176,8 +176,7 @@ fn is_sound_or_video(track: &Track) -> bool {
 }
 
 impl<R: Read + Seek> Demuxer<R> {
-    pub fn open(reader: R) -> Result<Demuxer<R>> {
-        let mut source = Source::new(reader)?;
+    pub fn open(mut source: Source<R>) -> Result<Demuxer<R>> {
         let layout = Layout::find(&mut source)?;
         let mut demuxer = Demuxer {
             source,
@@ -617,6 +616,7 @@ impl<R: Read + Seek> Demuxer<R> {
                 decoding: found.decoding,
                 is_random_access: *is_random_access,
                 offset: *offset,
+                ..Mark::default()
             };
             header = std::mem::take(data);
             contents = &header[size..];
