@@ -2,7 +2,7 @@ use std::io::{Read, Seek};
 
 use crate::source::Source;
 use crate::ts::layout::Layout;
-use crate::{Result, Track, avi, ts};
+use crate::{Result, Track, avi, ps, raw, ts};
 
 /// The formats that this crate reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -14,6 +14,12 @@ pub enum Format {
     /// An MPEG transport stream with a time before each packet, as on Blu-ray
     /// discs and from AVCHD cameras.
     M2ts,
+    /// An MPEG program stream, as on DVDs and from DVD recorders.
+    MpegPs,
+    /// An MPEG program stream in the sectors of a Video CD or Super Video CD.
+    VideoCd,
+    /// MPEG-1 or MPEG-2 video without a container.
+    MpegVideo,
     /// AVI, also with the extensions of OpenDML and DivX.
     Avi,
 }
@@ -26,7 +32,10 @@ impl Format {
         if avi::detect(start) {
             return Some(Format::Avi);
         }
-        Layout::detect(start).map(|layout| layout.format())
+        let layout = Layout::detect(start);
+        let format = layout.map(|layout| layout.format());
+        let format = format.or_else(|| ps::detect(start));
+        format.or_else(|| raw::detect(start).then_some(Format::MpegVideo))
     }
 }
 
@@ -42,6 +51,8 @@ pub struct Reader<R> {
 /// What reads each format.
 enum Demuxer<R> {
     Ts(Box<ts::Demuxer<R>>),
+    Ps(Box<ps::Demuxer<R>>),
+    Raw(Box<raw::Demuxer<R>>),
     Avi(Box<avi::Demuxer<R>>),
 }
 
@@ -50,12 +61,16 @@ macro_rules! demuxer {
     ($reader:expr, $demuxer:ident => $call:expr) => {
         match &mut $reader.demuxer {
             Demuxer::Ts($demuxer) => $call,
+            Demuxer::Ps($demuxer) => $call,
+            Demuxer::Raw($demuxer) => $call,
             Demuxer::Avi($demuxer) => $call,
         }
     };
     (ref $reader:expr, $demuxer:ident => $call:expr) => {
         match &$reader.demuxer {
             Demuxer::Ts($demuxer) => $call,
+            Demuxer::Ps($demuxer) => $call,
+            Demuxer::Raw($demuxer) => $call,
             Demuxer::Avi($demuxer) => $call,
         }
     };
@@ -110,25 +125,37 @@ pub struct Program {
 
 impl<R: Read + Seek> Reader<R> {
     /// Opens a file and finds its tracks. For that it reads up to 8 MB at the
-    /// start, and up to as much at the end to find out how long it is.
+    /// start, and up to as much at the end to find out how long it is. In a
+    /// program stream, it also looks at places in between, because the times can
+    /// start again there.
     ///
     /// For AVI it reads the index. If that is missing or damaged, it goes through
     /// the whole file, which can take a while.
     pub fn open(reader: R) -> Result<Reader<R>> {
+        // Where the first packet of each format can be.
+        const START: usize = 128 << 10;
         let mut source = Source::new(reader)?;
-        let mut start = [0; 16];
-        source.read_at(0, &mut start)?;
-        if avi::detect(&start) {
-            return Ok(Reader {
-                format: Format::Avi,
-                demuxer: Demuxer::Avi(Box::new(avi::Demuxer::open(source)?)),
-            });
-        }
-        let demuxer = ts::Demuxer::open(source)?;
-        Ok(Reader {
-            format: demuxer.format(),
-            demuxer: Demuxer::Ts(Box::new(demuxer)),
-        })
+        let mut start = vec![0; START];
+        let count = source.read_at(0, &mut start)?;
+        let format = Format::detect(&start[..count]);
+        let (format, demuxer) = match format {
+            Some(format @ Format::Avi) => {
+                (format, Demuxer::Avi(Box::new(avi::Demuxer::open(source)?)))
+            }
+            Some(format @ (Format::MpegPs | Format::VideoCd)) => {
+                let demuxer = ps::Demuxer::open(source, format)?;
+                (format, Demuxer::Ps(Box::new(demuxer)))
+            }
+            Some(format @ Format::MpegVideo) => {
+                (format, Demuxer::Raw(Box::new(raw::Demuxer::open(source)?)))
+            }
+            // This also tells why it cannot be read.
+            Some(Format::MpegTs | Format::M2ts) | None => {
+                let demuxer = ts::Demuxer::open(source)?;
+                (demuxer.format(), Demuxer::Ts(Box::new(demuxer)))
+            }
+        };
+        Ok(Reader { format, demuxer })
     }
 
     /// The format of the file.
@@ -138,8 +165,8 @@ impl<R: Read + Seek> Reader<R> {
 
     /// All tracks. Other methods take an index in this list.
     ///
-    /// In recordings of broadcasts, tracks can appear in the middle. They are
-    /// added to the end when [`Reader::next_packet`] gets there.
+    /// In recordings of broadcasts and on DVDs, tracks can appear in the middle.
+    /// They are added to the end when [`Reader::next_packet`] gets there.
     pub fn tracks(&self) -> &[Track] {
         demuxer!(ref self, demuxer => demuxer.tracks())
     }
@@ -148,11 +175,14 @@ impl<R: Read + Seek> Reader<R> {
     pub fn programs(&self) -> &[Program] {
         match &self.demuxer {
             Demuxer::Ts(demuxer) => demuxer.programs(),
+            Demuxer::Ps(demuxer) => demuxer.programs(),
+            Demuxer::Raw(demuxer) => demuxer.programs(),
             Demuxer::Avi(_) => &[],
         }
     }
 
-    /// How long the file plays, if that could be found out.
+    /// How long the file plays, if that could be found out. This is an estimate
+    /// for large files with video without a container.
     pub fn duration(&self) -> Option<i64> {
         demuxer!(ref self, demuxer => demuxer.duration())
     }

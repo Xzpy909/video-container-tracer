@@ -2,3 +2,5 @@
 *.m2ts binary
 *.avi binary
 *.sh text eol=lf
+*.vob binary
+*.mpg binary

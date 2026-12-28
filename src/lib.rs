@@ -7,12 +7,15 @@
 //!
 //! - MPEG transport streams, as in broadcasts (`.ts`) and on Blu-ray discs and
 //!   AVCHD cameras (`.m2ts`, `.mts`)
+//! - MPEG program streams (`.mpg`), as on DVDs (`.vob`), from DVD recorders
+//!   (`.vro`) and on Video CDs (`.dat`)
+//! - MPEG-1 and MPEG-2 video without a container (`.m2v`)
 //! - AVI, also with the extensions of OpenDML and DivX (`.avi`, `.divx`)
 //!
-//! It is written from the public specifications: ISO/IEC 13818-1 (ITU-T H.222.0),
-//! ETSI EN 300 468, the AVI RIFF File Reference and the OpenDML extensions, and
-//! those of the codecs, as far as they tell where a picture or a frame of sound
-//! starts and ends.
+//! It is written from the public specifications: ISO/IEC 11172-1 and 13818-1
+//! (ITU-T H.222.0), ETSI EN 300 468, the AVI RIFF File Reference and the OpenDML
+//! extensions, and those of the codecs, as far as they tell where a picture or a
+//! frame of sound starts and ends.
 //!
 //! All times and durations are in nanoseconds.
 //!
@@ -43,6 +46,8 @@ mod bits;
 mod error;
 mod frames;
 mod pes;
+mod ps;
+mod raw;
 mod reader;
 mod source;
 mod track;

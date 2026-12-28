@@ -2,6 +2,7 @@
 //! Part 2 (14496-2) and VC-1 (SMPTE ST 421), as far as they tell where pictures
 //! start.
 
+use super::Display;
 use super::video::{Field, Role, Unit};
 use crate::VideoInfo;
 use crate::bits::{Bits, unescape};
@@ -15,13 +16,24 @@ pub(crate) fn reduced((mut a, mut b): (u32, u32)) -> (u32, u32) {
     (first / a.max(1), second / a.max(1))
 }
 
+/// Units of 1/27000000 seconds, which all usual frame rates divide evenly.
+const CLOCK: u64 = 27_000_000;
+
 /// MPEG-1 and MPEG-2.
 #[derive(Default)]
 pub(super) struct Mpeg {
     /// Of the last picture.
     number: u32,
+    /// Of the last picture.
+    display: Option<Display>,
     /// Code for the aspect ratio.
     aspect: u32,
+    /// How long a frame lasts, in units of `CLOCK`. 0 if it is not known.
+    duration: u32,
+    /// Whether all frames of the sequence are progressive.
+    is_progressive: bool,
+    /// What the last sequence header said. An extension can follow.
+    sequence: Option<VideoInfo>,
     pub info: Option<VideoInfo>,
 }
 
@@ -31,14 +43,23 @@ impl Mpeg {
             return Unit::default();
         };
         let mut bits = Bits::new(contents);
+        if code == 0xb5 {
+            return self.extension(&mut bits);
+        }
+        self.info = self.sequence.take().or(self.info.take());
         match code {
             0 => {
                 self.number = bits.read(10).unwrap_or(0);
                 let kind = bits.read(3);
+                self.display = kind.map(|kind| Display {
+                    is_reference: kind == 1 || kind == 2,
+                    duration: self.duration,
+                });
                 Unit {
                     role: Role::Start,
                     is_key: kind == Some(1),
                     is_bidirectional: kind == Some(3),
+                    display: self.display,
                     ..Unit::default()
                 }
             }
@@ -57,57 +78,114 @@ impl Mpeg {
                 role: Role::Header,
                 ..Unit::default()
             },
-            0xb5 => {
-                let field = match bits.read(4) {
-                    Some(1) => {
-                        self.sequence_extension(&mut bits);
-                        None
-                    }
-                    Some(8) => bits.skip(18).and_then(|()| bits.read(2)),
-                    _ => None,
-                };
-                Unit {
-                    field: field
-                        .filter(|&field| field == 1 || field == 2)
-                        .map(|field| Field {
-                            is_bottom: field == 2,
-                            frame: self.number,
-                        }),
-                    ..Unit::default()
-                }
-            }
             _ => Unit::default(),
         }
     }
 
     fn sequence(&mut self, bits: &mut Bits) -> Option<()> {
+        // Frames in some seconds.
+        const RATES: [(u64, u64); 8] = [
+            (24000, 1001),
+            (24, 1),
+            (25, 1),
+            (30000, 1001),
+            (30, 1),
+            (50, 1),
+            (60000, 1001),
+            (60, 1),
+        ];
+        // Height of a pixel of MPEG-1 for a width of 10000, from code 2 on. The
+        // codes of MPEG-2 are for the whole picture. There, an extension follows.
+        const HEIGHTS: [u32; 13] = [
+            6735, 7031, 7615, 8055, 8437, 8935, 9157, 9815, 10255, 10695, 10950, 11575, 12015,
+        ];
         let width = bits.read(12)?;
         let height = bits.read(12)?;
         self.aspect = bits.read(4)?;
-        // The other codes of MPEG-1 are for pixels, those of MPEG-2 for the
-        // picture. There, an extension follows.
-        self.info = Some(VideoInfo {
+        let rate = RATES.get((bits.read(4)? as usize).wrapping_sub(1));
+        self.duration = rate.map_or(0, |rate| (CLOCK * rate.1 / rate.0) as u32);
+        self.is_progressive = false;
+        let pixel_height = match self.aspect {
+            0 => None,
+            1 => Some(10000),
+            code => HEIGHTS.get(code as usize - 2).copied(),
+        };
+        self.sequence = Some(VideoInfo {
             width,
             height,
-            pixel_aspect: (self.aspect == 1).then_some((1, 1)),
+            pixel_aspect: pixel_height.map(|height| reduced((10000, height))),
         });
         Some(())
     }
 
+    fn extension(&mut self, bits: &mut Bits) -> Unit {
+        let mut unit = Unit::default();
+        match bits.read(4) {
+            Some(1) => {
+                self.sequence_extension(bits);
+            }
+            Some(8) => {
+                let structure = bits.skip(16 + 2).and_then(|()| bits.read(2));
+                unit.field = structure
+                    .filter(|&field| field == 1 || field == 2)
+                    .map(|field| Field {
+                        is_bottom: field == 2,
+                        frame: self.number,
+                    });
+                if unit.field.is_none() {
+                    self.repeat(bits);
+                }
+                unit.display = self.display;
+            }
+            _ => {}
+        }
+        unit
+    }
+
+    /// Reads whether a frame is shown for longer than usual, as movies are for
+    /// televisions with 60 Hz.
+    fn repeat(&mut self, bits: &mut Bits) -> Option<()> {
+        let is_top_first = bits.flag()?;
+        bits.skip(5)?;
+        let repeats = bits.flag()?;
+        bits.skip(1)?;
+        let is_progressive = bits.flag()?;
+        let display = self.display.as_mut()?;
+        let halves = match (repeats, self.is_progressive) {
+            (true, true) if is_top_first => 6,
+            (true, true) => 4,
+            (true, false) if is_progressive => 3,
+            _ => 2,
+        };
+        display.duration = self.duration.saturating_mul(halves) / 2;
+        Some(())
+    }
+
     fn sequence_extension(&mut self, bits: &mut Bits) -> Option<()> {
-        bits.skip(11)?;
+        // The profile and level.
+        bits.skip(8)?;
+        self.is_progressive = bits.flag()?;
+        bits.skip(2)?;
         let (width, height) = (bits.read(2)?, bits.read(2)?);
-        let info = self.info.as_mut()?;
+        let info = self.sequence.as_mut()?;
         info.width = info.width & 0xfff | width << 12;
         info.height = info.height & 0xfff | height << 12;
         let picture = match self.aspect {
-            2 => (4, 3),
-            3 => (16, 9),
-            4 => (221, 100),
-            _ => return None,
+            1 => None,
+            2 => Some((4, 3)),
+            3 => Some((16, 9)),
+            4 => Some((221, 100)),
+            _ => Some((0, 0)),
         };
-        let aspect = (picture.0 * info.height, picture.1 * info.width);
-        info.pixel_aspect = Some(reduced(aspect)).filter(|a| a.0 > 0 && a.1 > 0);
+        if let Some(picture) = picture {
+            let aspect = (picture.0 * info.height, picture.1 * info.width);
+            info.pixel_aspect = Some(reduced(aspect)).filter(|a| a.0 > 0 && a.1 > 0);
+        }
+        // More of the bit rate and the buffer size.
+        bits.skip(12 + 1 + 8 + 1)?;
+        let (times, divisor) = (bits.read(2)? + 1, bits.read(5)? + 1);
+        let duration = u64::from(self.duration) * u64::from(divisor) / u64::from(times);
+        self.duration = duration as u32;
         Some(())
     }
 }

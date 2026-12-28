@@ -29,3 +29,6 @@ make clip.avi -c:v mpeg4 -vtag DX50 -b:v 60k -g 12 -bf 2 -c:a libmp3lame -ac 1 -
 # As on a Blu-ray disc: AC-3 and uncompressed sound.
 make clip.m2ts $h264 -map 0 -map 1 -map 1 -mpegts_m2ts_mode 1 -c:a:0 ac3 -b:a:0 96k \
     -c:a:1 pcm_bluray -ac:a:1 1 -t 0.6
+# As on a DVD, and MPEG-1 as on a Video CD.
+make clip.vob -c:v mpeg2video -b:v 60k -g 12 -bf 2 -aspect 16:9 -c:a ac3 -b:a 96k
+make mpeg1.mpg -c:v mpeg1video -b:v 60k -g 12 -bf 2 -c:a mp2 -ac 1 -b:a 32k -f mpeg

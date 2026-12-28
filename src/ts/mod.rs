@@ -4,16 +4,16 @@
 //! belongs to. The packets with the same number carry tables that tell what is
 //! in the stream, or the contents of a track.
 
-mod descriptors;
+pub(crate) mod descriptors;
 pub(crate) mod layout;
 mod seek;
-mod tables;
+pub(crate) mod tables;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{Read, Seek};
 
 use crate::frames::{Frame, Framer, Mark};
-use crate::pes::{self, Parsed};
+use crate::pes::{self, Parsed, nanoseconds};
 use crate::source::Source;
 use crate::{Codec, Error, Format, Packet, Program, Result, Track, TrackKind};
 use layout::{Layout, PACKET};
@@ -159,19 +159,7 @@ fn split(packet: &[u8; PACKET]) -> Option<(Header, &[u8])> {
     Some((header, contents))
 }
 
-/// Nanoseconds between two times in the file. These have 33 bits, and start
-/// again from 0 after about 26 hours. The first may be up to 3 hours earlier.
-fn nanoseconds(time: u64, start: u64) -> i64 {
-    const RANGE: i64 = 1 << 33;
-    let mut ticks = (time as i64 - start as i64).rem_euclid(RANGE);
-    if ticks >= RANGE / 8 * 7 {
-        ticks -= RANGE;
-    }
-    // 100000 / 9 nanoseconds each, rounded.
-    (ticks * 200_000 + 9).div_euclid(18)
-}
-
-fn is_sound_or_video(track: &Track) -> bool {
+pub(crate) fn is_sound_or_video(track: &Track) -> bool {
     matches!(track.kind(), TrackKind::Video | TrackKind::Audio)
 }
 
@@ -692,22 +680,5 @@ impl<R: Read + Seek> Demuxer<R> {
                 track.audio = framer.audio().cloned();
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn times_wrap_around() {
-        let end = 1 << 33;
-        assert_eq!(nanoseconds(90_000, 0), 1_000_000_000);
-        assert_eq!(nanoseconds(1, 0), 11_111);
-        assert_eq!(nanoseconds(0, 2), -22_222);
-        assert_eq!(nanoseconds(89_999, end - 1), 1_000_000_000);
-        assert_eq!(nanoseconds(end - 90_000, 0), -1_000_000_000);
-        // 20 hours.
-        assert_eq!(nanoseconds(6_480_000_000, 0), 72_000_000_000_000);
     }
 }

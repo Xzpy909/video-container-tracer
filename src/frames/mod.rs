@@ -4,6 +4,9 @@
 //! Where a picture ends and the next one starts has to be found in the stream.
 
 mod audio;
+mod clock;
+mod detect;
+mod dvd;
 mod h264;
 mod h265;
 mod mpeg;
@@ -17,6 +20,10 @@ use crate::{AudioInfo, Codec, TrackKind, VideoInfo};
 pub(crate) use mpeg::reduced;
 use sound::SoundFramer;
 use units::UnitFramer;
+
+pub(crate) use clock::{PictureClock, precise_time, set_time};
+pub(crate) use detect::{sound_codec, video_codec};
+use dvd::{PcmFramer, SubpictureFramer};
 use video::VideoFramer;
 pub(crate) use video::{Pictures, StoredPicture};
 
@@ -51,7 +58,23 @@ pub(crate) struct Frame {
     pub is_key: bool,
     pub is_damaged: bool,
     pub offset: u64,
+    /// Where it starts in everything that was given to the framer. This is only
+    /// there for video.
+    pub position: u64,
+    /// How it is shown, for MPEG-1 and MPEG-2.
+    pub display: Option<Display>,
     pub data: Vec<u8>,
+}
+
+/// What a picture says about when it is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Display {
+    /// Whether it is shown only when the next one like this is decoded. The
+    /// others are shown at once.
+    pub is_reference: bool,
+    /// How long it is shown, in units of 1/27000000 seconds. 0 if it is not
+    /// known.
+    pub duration: u32,
 }
 
 impl Frame {
@@ -152,6 +175,11 @@ impl Buffer {
         (data, is_damaged)
     }
 
+    /// Where `data` starts in everything that was pushed.
+    fn position(&self) -> u64 {
+        self.removed + self.head as u64
+    }
+
     fn skip(&mut self, count: usize) {
         self.head += count;
     }
@@ -176,6 +204,8 @@ enum Kind {
     Video(VideoFramer),
     Sound(SoundFramer),
     Units(UnitFramer),
+    Pcm(PcmFramer),
+    Subpicture(SubpictureFramer),
 }
 
 impl Framer {
@@ -183,10 +213,19 @@ impl Framer {
         let kind = match (VideoFramer::new(codec), SoundFramer::new(codec)) {
             (Some(video), _) => Kind::Video(video),
             (_, Some(sound)) => Kind::Sound(sound),
+            _ if SubpictureFramer::has(codec) => Kind::Subpicture(SubpictureFramer::new(codec)),
             _ => Kind::Units(UnitFramer::new(codec)),
         };
         Framer {
             kind,
+            frames: VecDeque::new(),
+        }
+    }
+
+    /// For uncompressed sound as on DVDs.
+    pub fn dvd_pcm() -> Framer {
+        Framer {
+            kind: Kind::Pcm(PcmFramer::default()),
             frames: VecDeque::new(),
         }
     }
@@ -196,6 +235,8 @@ impl Framer {
             Kind::Video(video) => video.buffer.mark(mark),
             Kind::Sound(sound) => sound.buffer.mark(mark),
             Kind::Units(units) => units.start(mark, &mut self.frames),
+            Kind::Pcm(pcm) => pcm.start(mark),
+            Kind::Subpicture(subpicture) => subpicture.start(mark),
         }
     }
 
@@ -204,12 +245,17 @@ impl Framer {
             Kind::Video(video) => video.push(data, &mut self.frames),
             Kind::Sound(sound) => sound.push(data, &mut self.frames),
             Kind::Units(units) => units.push(data),
+            Kind::Pcm(pcm) => pcm.push(data),
+            Kind::Subpicture(subpicture) => subpicture.push(data),
         }
     }
 
     pub fn finish(&mut self) {
-        if let Kind::Units(units) = &mut self.kind {
-            units.finish(&mut self.frames);
+        match &mut self.kind {
+            Kind::Video(_) | Kind::Sound(_) => {}
+            Kind::Units(units) => units.finish(&mut self.frames),
+            Kind::Pcm(pcm) => pcm.finish(&mut self.frames),
+            Kind::Subpicture(subpicture) => subpicture.finish(&mut self.frames),
         }
     }
 
@@ -219,6 +265,8 @@ impl Framer {
             Kind::Video(video) => video.buffer.gap(),
             Kind::Sound(sound) => sound.end(&mut self.frames),
             Kind::Units(units) => units.gap(),
+            Kind::Pcm(pcm) => pcm.gap(),
+            Kind::Subpicture(subpicture) => subpicture.gap(),
         }
     }
 
@@ -228,6 +276,8 @@ impl Framer {
             Kind::Video(video) => video.end(&mut self.frames),
             Kind::Sound(sound) => sound.end(&mut self.frames),
             Kind::Units(units) => units.end(&mut self.frames),
+            Kind::Pcm(pcm) => pcm.gap(),
+            Kind::Subpicture(subpicture) => subpicture.end(&mut self.frames),
         }
     }
 
@@ -248,7 +298,8 @@ impl Framer {
         match &self.kind {
             Kind::Sound(sound) => sound.info.as_ref(),
             Kind::Units(units) => units.info.as_ref(),
-            Kind::Video(_) => None,
+            Kind::Pcm(pcm) => pcm.info.as_ref(),
+            Kind::Video(_) | Kind::Subpicture(_) => None,
         }
     }
 }
