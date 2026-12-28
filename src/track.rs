@@ -14,6 +14,7 @@ pub struct Track {
     pub(crate) windows_format: Option<Vec<u8>>,
     pub(crate) name: Option<String>,
     pub(crate) mime_type: Option<String>,
+    pub(crate) label: Option<[u8; 16]>,
     pub(crate) config: Option<Vec<u8>>,
     pub(crate) video: Option<VideoInfo>,
     pub(crate) audio: Option<AudioInfo>,
@@ -126,7 +127,25 @@ pub enum Codec {
     Dirac,
     /// DV. The packets can contain sound too.
     Dv,
-    /// Uncompressed pictures. [`Track::windows_format`] has the details.
+    /// JPEG 2000. A packet is a picture, or in some MXF files one of its two fields.
+    Jpeg2000,
+    /// DNxHD and DNxHR, also known as VC-3.
+    DnxHd,
+    /// Apple ProRes. [`Track::fourcc`] tells which one, such as `apch`, if the file
+    /// does.
+    ProRes,
+    /// CineForm, also known as VC-5.
+    CineForm,
+    /// Canopus HQ and HQA.
+    CanopusHq,
+    #[allow(missing_docs)]
+    CanopusHqx,
+    /// FFV1. The [configuration](Track::config) is as in Matroska.
+    Ffv1,
+    /// Uncompressed pictures. In AVI, [`Track::windows_format`] has the details. In
+    /// MXF, [`Track::fourcc`] is there for common formats, such as `UYVY`, and for
+    /// RGB the [configuration](Track::config) has pairs of bytes for the parts of a
+    /// pixel: a letter, such as `R`, and the number of bits.
     Uncompressed,
     /// AAC. If there is a [configuration](Track::config), packets are frames
     /// without a header. Otherwise each one starts with an ADTS header.
@@ -228,8 +247,14 @@ pub enum Codec {
     /// Kate, which has text with styles and pictures. The
     /// [configuration](Track::config) has all headers, as for Theora.
     Kate,
+    /// The lines of television outside of the picture (VBI), as SMPTE ST 436 stores
+    /// them. They can have teletext or captions.
+    Vbi,
+    /// Ancillary data of television (ANC), as SMPTE ST 436 stores it. This can have
+    /// captions (CEA-608 and CEA-708), teletext, time codes and other things.
+    Ancillary,
     /// Everything else. [`Track::stream_type`] and [`Track::descriptors`], or
-    /// [`Track::fourcc`] and [`Track::format_tag`], tell more.
+    /// [`Track::fourcc`] and [`Track::format_tag`], or [`Track::label`], tell more.
     #[default]
     Other,
 }
@@ -241,14 +266,15 @@ impl Codec {
             H264 | H264Mvc | Hevc | Vvc | Av1 | Mpeg1Video | Mpeg2Video | Mpeg4Video | Vc1
             | MsMpeg4V1 | MsMpeg4V2 | MsMpeg4V3 | Wmv1 | Wmv2 | Wmv3 | H263 | Vp8 | Vp9 | Mjpeg
             | Dv | Theora | Dirac | Uncompressed | SorensonH263 | Vp6 | Vp6Alpha | ScreenVideo
-            | ScreenVideo2 | Rv10 | Rv20 | Rv30 | Rv40 => TrackKind::Video,
+            | ScreenVideo2 | Rv10 | Rv20 | Rv30 | Rv40 | Jpeg2000 | DnxHd | ProRes | CineForm
+            | CanopusHq | CanopusHqx | Ffv1 => TrackKind::Video,
             Aac | AacLatm | Mp3 | Ac3 | Eac3 | Ac4 | Dts | TrueHd | Opus | Pcm | Smpte302
             | Wma1 | Wma2 | WmaPro | WmaLossless | WmaVoice | Flac | Vorbis | Speex
             | Nellymoser | FlashAdpcm | ALaw | MuLaw | Ra144 | Ra288 | Cook | Sipr | Atrac3
             | Ralf => TrackKind::Audio,
             Pgs | TextSt | DvbSubtitle | Teletext | DvdSubtitle | SvcdSubtitle | CvdSubtitle
             | Xsub | SubtitleFile | Text | Kate => TrackKind::Subtitle,
-            Other => TrackKind::Other,
+            Vbi | Ancillary | Other => TrackKind::Other,
         }
     }
 }
@@ -404,6 +430,12 @@ impl Track {
     /// What RealMedia says about the contents, such as `audio/x-pn-realaudio`.
     pub fn mime_type(&self) -> Option<&str> {
         self.mime_type.as_deref()
+    }
+
+    /// The label of SMPTE for how the contents of a track in MXF are coded, or else
+    /// for how they are stored.
+    pub fn label(&self) -> Option<[u8; 16]> {
+        self.label
     }
 
     /// What the decoder needs before the first packet. Most codecs have it in

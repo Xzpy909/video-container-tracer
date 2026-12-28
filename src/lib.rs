@@ -56,6 +56,7 @@ mod flv;
 mod frames;
 mod language;
 mod lengths;
+mod mxf;
 mod ogg;
 mod pes;
 mod ps;

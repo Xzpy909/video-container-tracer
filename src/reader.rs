@@ -2,7 +2,7 @@ use std::io::{Read, Seek};
 
 use crate::source::Source;
 use crate::ts::layout::Layout;
-use crate::{Result, Track, asf, avi, flv, ogg, ps, raw, rm, ts};
+use crate::{Result, Track, asf, avi, flv, mxf, ogg, ps, raw, rm, ts};
 
 /// The formats that this crate reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -31,6 +31,9 @@ pub enum Format {
     RealMedia,
     /// Ogg, also in its older variant OGM.
     Ogg,
+    /// MXF, from professional cameras, broadcasters, editing programs and digital
+    /// cinema.
+    Mxf,
 }
 
 impl Format {
@@ -52,6 +55,9 @@ impl Format {
         }
         if ogg::detect(start) {
             return Some(Format::Ogg);
+        }
+        if mxf::detect(start) {
+            return Some(Format::Mxf);
         }
         let layout = Layout::detect(start);
         let format = layout.map(|layout| layout.format());
@@ -79,6 +85,7 @@ enum Demuxer<R> {
     Asf(Box<asf::Demuxer<R>>),
     Rm(Box<rm::Demuxer<R>>),
     Ogg(Box<ogg::Demuxer<R>>),
+    Mxf(Box<mxf::Demuxer<R>>),
 }
 
 /// Calls a method of the demuxer.
@@ -93,6 +100,7 @@ macro_rules! demuxer {
             Demuxer::Asf($demuxer) => $call,
             Demuxer::Rm($demuxer) => $call,
             Demuxer::Ogg($demuxer) => $call,
+            Demuxer::Mxf($demuxer) => $call,
         }
     };
     (ref $reader:expr, $demuxer:ident => $call:expr) => {
@@ -105,6 +113,7 @@ macro_rules! demuxer {
             Demuxer::Asf($demuxer) => $call,
             Demuxer::Rm($demuxer) => $call,
             Demuxer::Ogg($demuxer) => $call,
+            Demuxer::Mxf($demuxer) => $call,
         }
     };
 }
@@ -192,6 +201,9 @@ impl<R: Read + Seek> Reader<R> {
             Some(format @ Format::Ogg) => {
                 (format, Demuxer::Ogg(Box::new(ogg::Demuxer::open(source)?)))
             }
+            Some(format @ Format::Mxf) => {
+                (format, Demuxer::Mxf(Box::new(mxf::Demuxer::open(source)?)))
+            }
             Some(format @ (Format::MpegPs | Format::VideoCd)) => {
                 let demuxer = ps::Demuxer::open(source, format)?;
                 (format, Demuxer::Ps(Box::new(demuxer)))
@@ -222,8 +234,8 @@ impl<R: Read + Seek> Reader<R> {
         demuxer!(ref self, demuxer => demuxer.tracks())
     }
 
-    /// The programs that the tracks belong to. AVI, FLV, ASF, RealMedia and Ogg
-    /// have none.
+    /// The programs that the tracks belong to. AVI, FLV, ASF, RealMedia, Ogg
+    /// and MXF have none.
     pub fn programs(&self) -> &[Program] {
         match &self.demuxer {
             Demuxer::Ts(demuxer) => demuxer.programs(),
@@ -233,7 +245,8 @@ impl<R: Read + Seek> Reader<R> {
             | Demuxer::Flv(_)
             | Demuxer::Asf(_)
             | Demuxer::Rm(_)
-            | Demuxer::Ogg(_) => &[],
+            | Demuxer::Ogg(_)
+            | Demuxer::Mxf(_) => &[],
         }
     }
 

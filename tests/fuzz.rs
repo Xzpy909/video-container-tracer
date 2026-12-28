@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 use std::{env, fs, panic, thread};
 
 use common::{
-    Asf, Avi, AviIndex, Flv, Ogg, ProgramStream, Rm, Stream, mp2, pes, pes_with_extension,
+    Asf, Avi, AviIndex, Flv, Mxf, MxfEnd, Ogg, ProgramStream, Rm, Stream, mp2, mxf_picture, pes,
+    pes_with_extension,
 };
 use video_container_tracer::{Codec, Error, Reader};
 
@@ -52,6 +53,7 @@ fn clips() -> Vec<Vec<u8>> {
         "clip.ogv",
         "vp8.ogv",
         "clip.ogm",
+        "clip.mxf",
     ];
     let clips = names.map(|name| fs::read(format!("tests/data/{name}")).unwrap());
     clips
@@ -459,6 +461,105 @@ fn made_up_ogg(random: &mut Random) -> Vec<u8> {
     ogg.data
 }
 
+fn made_up_mxf(random: &mut Random) -> Vec<u8> {
+    const VIDEO: [[u8; 8]; 12] = [
+        [4, 1, 2, 2, 1, 1, 0x11, 0],
+        [4, 1, 2, 2, 1, 0x20, 1, 0],
+        [4, 1, 2, 2, 1, 0x31, 0x11, 1],
+        [4, 1, 2, 2, 1, 0x32, 0x21, 1],
+        [4, 1, 2, 2, 2, 1, 2, 0],
+        [4, 1, 2, 2, 3, 1, 1, 0],
+        [4, 1, 2, 2, 3, 6, 3, 0],
+        [4, 1, 2, 2, 4, 6, 0, 0],
+        [4, 1, 2, 2, 0x71, 1, 0, 0],
+        [4, 1, 2, 1, 1, 2, 1, 1],
+        [0x0e, 4, 2, 1, 2, 4, 1, 0],
+        [0; 8],
+    ];
+    const SOUND: [[u8; 8]; 6] = [
+        Mxf::WAVE,
+        [0x0d, 1, 3, 1, 2, 1, 1, 1],
+        [0x0d, 1, 3, 1, 2, 4, 0x40, 1],
+        [0x0d, 1, 3, 1, 2, 0x0a, 1, 0],
+        [0x0d, 1, 3, 1, 2, 0x16, 1, 0],
+        [0; 8],
+    ];
+    const STARTS: [&[u8]; 8] = [
+        &[0, 0, 1, 0xb6, 0x10],
+        &[0, 0, 0, 1, 0x67, 66],
+        &[0, 0, 0, 1, 0x65, 0x88],
+        &[0xff, 0x4f, 0xff, 0x51, 0, 4, 0, 0, 0xff, 0x90, 0, 10],
+        &[0, 0, 0, 40, b'i', b'c', b'p', b'f'],
+        &[0, 0, 2, 0x80, 1],
+        &[6, 0x0e, 0x2b, 0x34, 1, 2, 1, 1, 0x0d, 1, 3, 1, 0x15],
+        &[0xff, 0xfd, 0x14, 0xc0],
+    ];
+    let mut mxf = Mxf::default();
+    let is_clip = random.below(3) == 0;
+    let numbers = match random.below(3) {
+        0 => [[5, 1, 1, 1], [6, 1, 0x10, 1]],
+        _ => [Mxf::PICTURE, Mxf::SOUND],
+    };
+    let container = [Mxf::MPEG2, Mxf::MPEG2_CLIP][usize::from(is_clip)];
+    if random.below(4) > 0 {
+        mxf.video(numbers[0], container, VIDEO[random.below(VIDEO.len())]);
+    }
+    if random.below(4) > 0 {
+        let sound = SOUND[random.below(SOUND.len())];
+        mxf.sound(
+            numbers[1],
+            sound,
+            random.below(10) as u8,
+            random.below(34) as u8,
+        );
+    }
+    for track in &mut mxf.tracks {
+        track.name = "Moonforge";
+        track.language = ["", "de", "x"][random.below(3)];
+        track.rate = [[25, 1], [30000, 1001], [48000, 1], [0, 0]][random.below(4)];
+    }
+    let has_system = random.below(3) > 0;
+    let mut clips = [Vec::new(), Vec::new()];
+    for _ in 0..random.below(24) {
+        let shift = [0, 1, -2, -1][random.below(4)];
+        let at = mxf.contents.len() as u64;
+        match has_system {
+            true => mxf.unit(shift, [0, 0x80][random.below(2)]),
+            false => mxf.index.push((shift, 0x80, at)),
+        }
+        for (number, clip) in numbers.into_iter().zip(&mut clips) {
+            let mut data = Vec::new();
+            for _ in 0..random.below(4) {
+                match random.below(2) {
+                    0 => data.extend(mxf_picture(1 + random.below(3) as u8, 0)),
+                    _ => data.extend(STARTS[random.below(STARTS.len())]),
+                }
+                data.extend((0..random.below(80)).map(|_| random.below(256) as u8));
+            }
+            match is_clip {
+                true => clip.extend(data),
+                false => mxf.add(number, &data),
+            }
+        }
+    }
+    if is_clip {
+        for (number, clip) in numbers.into_iter().zip(&clips) {
+            mxf.add(number, clip);
+        }
+    }
+    if random.below(4) == 0 {
+        mxf.index.clear();
+    }
+    if random.below(4) == 0 {
+        mxf.unit_size = random.below(400) as u32;
+    }
+    if random.below(4) == 0 {
+        mxf.split = Some(random.below(mxf.contents.len()));
+    }
+    mxf.shown = (random.below(4) as u64, random.below(30) as u64);
+    mxf.write([MxfEnd::Complete, MxfEnd::NoList, MxfEnd::Cut][random.below(3)])
+}
+
 fn damage(random: &mut Random, data: &mut Vec<u8>) {
     let end = match random.below(3) {
         0 => data.len().min(1000),
@@ -531,7 +632,7 @@ fn read_some(random: &mut Random, data: Vec<u8>) {
 
 fn round(seed: u64, clips: &[Vec<u8>]) -> Duration {
     let mut random = Random::new(seed);
-    let mut data = match random.below(8 * clips.len()) {
+    let mut data = match random.below(9 * clips.len()) {
         index if index < clips.len() => clips[index].clone(),
         index if index < 2 * clips.len() => made_up_program(&mut random),
         index if index < 3 * clips.len() => made_up_avi(&mut random),
@@ -539,6 +640,7 @@ fn round(seed: u64, clips: &[Vec<u8>]) -> Duration {
         index if index < 5 * clips.len() => made_up_asf(&mut random),
         index if index < 6 * clips.len() => made_up_rm(&mut random),
         index if index < 7 * clips.len() => made_up_ogg(&mut random),
+        index if index < 8 * clips.len() => made_up_mxf(&mut random),
         _ => made_up(&mut random),
     };
     for _ in 0..random.below(8) {
