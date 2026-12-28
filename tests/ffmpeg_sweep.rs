@@ -11,7 +11,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::{File as Opened, crc32, open, packets};
+use common::{File as Opened, crc32, open, packets, with_sizes};
 use video_container_tracer::{Codec, Format, Packet, Reader, TrackKind};
 
 const X264: &str = "-c:v libx264 -preset veryfast -g 25 -bf 2 -pix_fmt yuv420p";
@@ -458,6 +458,7 @@ fn seeking_in_a_long_file() {
         ("long.vob", format!("{mpeg2} -c:a ac3")),
         ("long.mpg", format!("{mpeg2} -c:a mp2 -f mpeg")),
         ("long.m2v", format!("{mpeg2} -map 0:v")),
+        ("long.flv", format!("{X264} -b:v 4M -g 100 {AAC}")),
     ] {
         let (data, _, _) = make(name, 120, &options);
         let mut reader = open(data);
@@ -661,5 +662,157 @@ fn large_avi() {
         let first = std::iter::from_fn(|| reader.next_packet().unwrap());
         let first = first.take(100).find(|packet| packet.track == 0).unwrap();
         assert_eq!(first.offset, offsets[number]);
+    }
+}
+
+/// Compares an FLV file with what ffprobe reads.
+fn compare_flv(name: &str, options: &str, codecs: &[Codec]) {
+    let (data, list, _) = make(name, 4, options);
+    let mut reader = open(data);
+    assert_eq!(reader.format(), Format::Flv, "{name}");
+    let duration = reader.duration().unwrap();
+    assert!(
+        (duration - 4_000_000_000).abs() < 100_000_000,
+        "{name}: {duration}"
+    );
+    let packets = packets(&mut reader);
+    let theirs: Vec<Vec<&str>> = list.lines().map(|line| line.split(',').collect()).collect();
+    // The first time in the file counts as 0.
+    let time = |fields: &[&str]| fields[1].parse::<i64>().unwrap();
+    let first = theirs.iter().map(|fields| time(fields)).min().unwrap();
+    let mut found = Vec::new();
+    for (index, track) in reader.tracks().iter().enumerate() {
+        found.push(track.codec());
+        if let Some(info) = track.video() {
+            assert_eq!((info.width, info.height), (352, 288), "{name}");
+        }
+        let ours: Vec<_> = packets.iter().filter(|p| p.track == index).collect();
+        // The order of the tracks can be different.
+        let is_video = track.kind() == TrackKind::Video;
+        let is_same = |fields: &&Vec<&str>| {
+            let mut all = theirs.iter().filter(|other| other[0] == fields[0]);
+            all.all(|other| other[4].starts_with('K')) != is_video
+        };
+        let theirs: Vec<_> = theirs.iter().filter(is_same).collect();
+        println!("{name}: {:?}, {} packets", track.codec(), ours.len());
+        assert_eq!(ours.len(), theirs.len(), "{name}: track {index}");
+        for (packet, fields) in ours.iter().zip(theirs) {
+            let same = |time: Option<i64>, expected: &str| {
+                time.unwrap() / 1_000_000 + first == expected.parse::<i64>().unwrap()
+            };
+            assert!(same(packet.time, fields[1]), "{name}: {fields:?}");
+            let decode_time = packet.decode_time.or(packet.time);
+            assert!(same(decode_time, fields[2]), "{name}: {fields:?}");
+            assert_eq!(packet.data.len().to_string(), fields[3], "{name}");
+            assert_eq!(packet.is_key, fields[4].starts_with('K'), "{name}");
+            assert!(!packet.is_damaged, "{name}");
+            let data = match track.codec() {
+                Codec::H264 | Codec::Hevc => with_sizes(&packet.data),
+                _ => packet.data.clone(),
+            };
+            let hash = format!("CRC32:{:08x}", crc32(&data));
+            assert_eq!(hash, fields[5], "{name}: {fields:?}");
+        }
+    }
+    found.sort_by_key(|codec| codecs.iter().position(|other| other == codec));
+    assert_eq!(found, codecs, "{name}");
+}
+
+#[test]
+#[ignore = "needs FFmpeg"]
+fn flv_matches_ffmpeg() {
+    use Codec::*;
+    let flash = "-c:v flv1 -g 25";
+    for (name, options, codecs) in [
+        ("h264.flv", format!("{X264} {AAC}"), [H264, Aac]),
+        (
+            "hevc.flv",
+            format!("-c:v libx265 -x265-params log-level=none:keyint=25 {AAC}"),
+            [Hevc, Aac],
+        ),
+        (
+            "av1.flv",
+            format!("-c:v libaom-av1 -cpu-used 8 -g 25 {AAC}"),
+            [Av1, Aac],
+        ),
+        (
+            "vp9.flv",
+            format!("-c:v libvpx-vp9 -deadline realtime -g 25 {AAC}"),
+            [Vp9, Aac],
+        ),
+        (
+            "flash.flv",
+            format!("{flash} -c:a libmp3lame -ar 44100"),
+            [SorensonH263, Mp3],
+        ),
+        (
+            "screen.flv",
+            "-c:v flashsv -g 25 -c:a pcm_s16le -ar 44100".into(),
+            [ScreenVideo, Pcm],
+        ),
+        (
+            "screen2.flv",
+            "-c:v flashsv2 -g 25 -c:a adpcm_swf -ar 44100".into(),
+            [ScreenVideo2, FlashAdpcm],
+        ),
+        (
+            "nellymoser.flv",
+            format!("{flash} -c:a nellymoser -ar 22050 -ac 1"),
+            [SorensonH263, Nellymoser],
+        ),
+        (
+            "speex.flv",
+            format!("{flash} -c:a libspeex -ar 16000 -ac 1"),
+            [SorensonH263, Speex],
+        ),
+        (
+            "alaw.flv",
+            format!("{flash} -c:a pcm_alaw -ar 8000 -ac 1"),
+            [SorensonH263, ALaw],
+        ),
+        (
+            "mulaw.flv",
+            format!("{flash} -c:a pcm_mulaw -ar 8000 -ac 1"),
+            [SorensonH263, MuLaw],
+        ),
+    ] {
+        compare_flv(name, &options, &codecs);
+    }
+}
+
+/// What FFmpeg decodes from the packets has to be the same as from the file.
+#[test]
+#[ignore = "needs FFmpeg"]
+fn flv_decodes_to_the_same() {
+    for (name, options, format) in [
+        ("decoded.flv", format!("{X264} -an"), "h264"),
+        (
+            "decoded_hevc.flv",
+            "-c:v libx265 -x265-params log-level=none -an".into(),
+            "hevc",
+        ),
+    ] {
+        let (data, _, _) = make(name, 4, &options);
+        let mut reader = open(data.clone());
+        let mut stream = reader.tracks()[0].config().unwrap().to_vec();
+        let packets = packets(&mut reader).into_iter();
+        stream.extend(packets.flat_map(|packet| packet.data));
+        let decode = |data: &[u8], format: &str| {
+            let path = path(&format!("decode-{name}"));
+            std::fs::write(&path, data).unwrap();
+            let input = format!("-f {format} -i {}", path.display());
+            let pictures = run(
+                "ffmpeg",
+                &format!("{input} -fps_mode passthrough -f framemd5"),
+                Path::new("-"),
+            );
+            std::fs::remove_file(&path).unwrap();
+            let pictures = pictures.lines().filter(|line| !line.starts_with('#'));
+            let hash = |line: &str| line.rsplit(',').next().unwrap().to_owned();
+            pictures.map(hash).collect::<Vec<_>>()
+        };
+        let expected = decode(&data, "flv");
+        assert_eq!(expected.len(), 100);
+        assert_eq!(decode(&stream, format), expected, "{name}");
     }
 }

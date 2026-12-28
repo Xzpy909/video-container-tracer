@@ -5,7 +5,6 @@
 //! headers come first. Then there is one for each picture and for some sound, and
 //! at the end an index of these.
 
-mod h264;
 mod header;
 mod index;
 mod seek;
@@ -16,6 +15,7 @@ use std::collections::VecDeque;
 use std::io::{Read, Seek};
 
 use crate::frames::{Framer, Mark, reduced};
+use crate::lengths::Lengths;
 use crate::source::Source;
 use crate::windows::{Bitmap, Wave, video_codec};
 use crate::{Codec, Error, Packet, Result, Track, TrackKind, VideoInfo};
@@ -68,7 +68,7 @@ struct Stream {
 
 /// What to do with a chunk.
 enum Contents {
-    Video(Video, Option<h264::Lengths>),
+    Video(Video, Option<Lengths>),
     /// Frames start anywhere.
     Sound(Box<Framer>),
     /// The chunk is a packet.
@@ -266,7 +266,7 @@ impl<R: Read + Seek> Demuxer<R> {
                 if track.codec == Codec::Xsub {
                     Contents::Xsub
                 } else {
-                    let lengths = h264::Lengths::find(&mut track);
+                    let lengths = Lengths::find(&mut track);
                     let mut video = Video::new(track.codec, track.config());
                     if let Some(first) = first {
                         const ENOUGH: u64 = 4 << 10;

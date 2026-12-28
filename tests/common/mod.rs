@@ -374,3 +374,41 @@ impl Avi {
         }
     }
 }
+
+/// An FLV file that is being written.
+pub struct Flv {
+    pub data: Vec<u8>,
+}
+
+impl Default for Flv {
+    fn default() -> Flv {
+        let data = b"FLV\x01\x05\0\0\0\x09\0\0\0\0".to_vec();
+        Flv { data }
+    }
+}
+
+impl Flv {
+    /// Adds a tag with a time in milliseconds.
+    pub fn tag(&mut self, kind: u8, time: i32, data: &[u8]) {
+        let size = data.len() as u32;
+        self.data.push(kind);
+        self.data.extend(&size.to_be_bytes()[1..]);
+        let [high, rest @ ..] = time.to_be_bytes();
+        self.data.extend(rest);
+        self.data.extend([high, 0, 0, 0]);
+        self.data.extend(data);
+        self.data.extend((size + 11).to_be_bytes());
+    }
+}
+
+/// Puts the sizes back that start codes have replaced.
+pub fn with_sizes(data: &[u8]) -> Vec<u8> {
+    let is_start = |at: &usize| data[*at..].starts_with(&[0, 0, 0, 1]);
+    let starts: Vec<usize> = (0..data.len()).filter(is_start).collect();
+    let mut out = data.to_vec();
+    for (index, &start) in starts.iter().enumerate() {
+        let end = starts.get(index + 1).copied().unwrap_or(data.len());
+        out[start..start + 4].copy_from_slice(&((end - start - 4) as u32).to_be_bytes());
+    }
+    out
+}

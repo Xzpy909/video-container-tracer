@@ -32,3 +32,6 @@ make clip.m2ts $h264 -map 0 -map 1 -map 1 -mpegts_m2ts_mode 1 -c:a:0 ac3 -b:a:0 
 # As on a DVD, and MPEG-1 as on a Video CD.
 make clip.vob -c:v mpeg2video -b:v 60k -g 12 -bf 2 -aspect 16:9 -c:a ac3 -b:a 96k
 make mpeg1.mpg -c:v mpeg1video -b:v 60k -g 12 -bf 2 -c:a mp2 -ac 1 -b:a 32k -f mpeg
+# H.264 and AAC as on video sites, and the older codecs of Flash.
+make clip.flv $h264 -c:a aac -b:a 24k
+make flash.flv -c:v flv1 -b:v 60k -g 12 -c:a libmp3lame -ar 22050 -ac 1 -b:a 32k

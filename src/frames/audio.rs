@@ -176,6 +176,15 @@ fn latm_config(data: &[u8]) -> Option<Header> {
     bits.skip(1)?;
     let blocks = bits.read(6)? + 1;
     bits.skip(7)?;
+    let header = aac_config(&mut bits)?;
+    Some(Header {
+        samples: blocks * header.samples,
+        ..header
+    })
+}
+
+/// Reads `AudioSpecificConfig` (ISO/IEC 14496-3, clause 1.6.2.1).
+pub(super) fn aac_config(bits: &mut Bits) -> Option<Header> {
     let object_type = |bits: &mut Bits| match bits.read(5)? {
         31 => Some(32 + bits.read(6)?),
         kind => Some(kind),
@@ -184,16 +193,16 @@ fn latm_config(data: &[u8]) -> Option<Header> {
         15 => bits.read(24),
         index => AAC_RATES.get(index as usize).copied(),
     };
-    let mut kind = object_type(&mut bits)?;
-    let sample_rate = rate(&mut bits)?;
+    let mut kind = object_type(bits)?;
+    let sample_rate = rate(bits)?;
     let channels = bits.read(4)?;
     if kind == 5 || kind == 29 {
-        rate(&mut bits)?;
-        kind = object_type(&mut bits)?;
+        rate(bits)?;
+        kind = object_type(bits)?;
     }
     let is_short = matches!(kind, 1..=4) && bits.flag()?;
     Some(Header {
-        samples: blocks * if is_short { 960 } else { 1024 },
+        samples: if is_short { 960 } else { 1024 },
         sample_rate,
         channels: aac_channels(channels),
         ..NOT_A_FRAME

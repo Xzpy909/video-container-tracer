@@ -16,10 +16,12 @@ mod video;
 
 use std::collections::VecDeque;
 
+use crate::bits::Bits;
 use crate::{AudioInfo, Codec, TrackKind, VideoInfo};
 pub(crate) use mpeg::reduced;
 use sound::SoundFramer;
 use units::UnitFramer;
+pub(crate) use units::opus_samples;
 
 pub(crate) use clock::{PictureClock, precise_time, set_time};
 pub(crate) use detect::{sound_codec, video_codec};
@@ -309,8 +311,19 @@ fn has_only_keys(codec: Codec) -> bool {
     codec.kind() != TrackKind::Video
 }
 
+/// What the configuration of AAC says, and how many samples a frame has.
+pub(crate) fn aac_config(config: &[u8]) -> Option<(AudioInfo, u32)> {
+    let header = audio::aac_config(&mut Bits::new(config))?;
+    let info = AudioInfo {
+        channels: header.channels,
+        sample_rate: header.sample_rate,
+        pcm: None,
+    };
+    Some((info, header.samples))
+}
+
 /// How long some samples last, in nanoseconds.
-fn duration_of(samples: u32, rate: u32) -> Option<i64> {
+pub(crate) fn duration_of(samples: u32, rate: u32) -> Option<i64> {
     let duration = u64::from(samples) * 1_000_000_000 + u64::from(rate) / 2;
     duration.checked_div(rate.into()).map(|time| time as i64)
 }

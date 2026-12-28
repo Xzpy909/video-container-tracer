@@ -225,7 +225,7 @@ fn opus_packet(data: &[u8]) -> Option<(&[u8], [u16; 2], &[u8])> {
 }
 
 /// How many samples a packet of Opus has, at 48 kHz (RFC 6716, section 3.1).
-fn opus_samples(packet: &[u8]) -> Option<u32> {
+pub(crate) fn opus_samples(packet: &[u8]) -> Option<u32> {
     let first = *packet.first()?;
     let frame = match first >> 3 {
         config @ 0..12 => [480, 960, 1920, 2880][usize::from(config & 3)],

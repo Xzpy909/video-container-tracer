@@ -43,7 +43,7 @@ pub enum TrackKind {
 #[non_exhaustive]
 pub enum Codec {
     /// H.264. Packets are NAL units with start codes (Annex B), and the
-    /// parameter sets are among them, or for some AVI files in the
+    /// parameter sets are among them, or for FLV and some AVI files in the
     /// [configuration](Track::config). The same goes for HEVC and VVC.
     H264,
     /// The pictures for the second eye of 3D video, as Blu-ray discs have them
@@ -53,7 +53,8 @@ pub enum Codec {
     Hevc,
     #[allow(missing_docs)]
     Vvc,
-    #[allow(missing_docs)]
+    /// AV1. In FLV, packets are as in MP4, and the
+    /// [configuration](Track::config) too.
     Av1,
     #[allow(missing_docs)]
     Mpeg1Video,
@@ -84,6 +85,19 @@ pub enum Codec {
     Vp8,
     #[allow(missing_docs)]
     Vp9,
+    /// Sorenson's version of H.263 in FLV (Sorenson Spark).
+    SorensonH263,
+    /// On2 VP6 in FLV. The [configuration](Track::config) is a byte that tells how
+    /// many pixels to cut off: at the right side in the upper 4 bits, and at the
+    /// bottom in the others.
+    Vp6,
+    /// VP6 with transparency. The same as VP6, but packets start with the size of
+    /// the picture in 24 bits. A second one for the transparency follows it.
+    Vp6Alpha,
+    /// Screen Video of Flash.
+    ScreenVideo,
+    /// The second version of Screen Video.
+    ScreenVideo2,
     /// Motion JPEG. The Huffman tables can be missing, and are the usual ones
     /// then.
     Mjpeg,
@@ -110,6 +124,19 @@ pub enum Codec {
     TrueHd,
     /// Opus. The [configuration](Track::config) is as in Ogg and Matroska.
     Opus,
+    /// FLAC. The [configuration](Track::config) is the start of a FLAC file, with
+    /// `STREAMINFO`.
+    Flac,
+    #[allow(missing_docs)]
+    Speex,
+    /// Nellymoser Asao in FLV.
+    Nellymoser,
+    /// ADPCM of Flash.
+    FlashAdpcm,
+    #[allow(missing_docs)]
+    ALaw,
+    #[allow(missing_docs)]
+    MuLaw,
     /// Uncompressed audio. [`AudioInfo::pcm`] has the details. 20 bits are
     /// stored in 24.
     Pcm,
@@ -142,6 +169,8 @@ pub enum Codec {
     /// A whole subtitle file, such as SRT or SSA, in a single packet. It has the
     /// times. After each [seek](crate::Reader::seek), the packet comes again.
     SubtitleFile,
+    /// Text in UTF-8. The file does not tell how long to show it.
+    Text,
     /// Everything else. [`Track::stream_type`] and [`Track::descriptors`], or
     /// [`Track::fourcc`] and [`Track::format_tag`], tell more.
     #[default]
@@ -154,12 +183,13 @@ impl Codec {
         match self {
             H264 | H264Mvc | Hevc | Vvc | Av1 | Mpeg1Video | Mpeg2Video | Mpeg4Video | Vc1
             | MsMpeg4V1 | MsMpeg4V2 | MsMpeg4V3 | Wmv1 | Wmv2 | Wmv3 | H263 | Vp8 | Vp9 | Mjpeg
-            | Dv | Uncompressed => TrackKind::Video,
-            Aac | AacLatm | Mp3 | Ac3 | Eac3 | Ac4 | Dts | TrueHd | Opus | Pcm | Smpte302 => {
-                TrackKind::Audio
+            | Dv | Uncompressed | SorensonH263 | Vp6 | Vp6Alpha | ScreenVideo | ScreenVideo2 => {
+                TrackKind::Video
             }
+            Aac | AacLatm | Mp3 | Ac3 | Eac3 | Ac4 | Dts | TrueHd | Opus | Pcm | Smpte302
+            | Flac | Speex | Nellymoser | FlashAdpcm | ALaw | MuLaw => TrackKind::Audio,
             Pgs | TextSt | DvbSubtitle | Teletext | DvdSubtitle | SvcdSubtitle | CvdSubtitle
-            | Xsub | SubtitleFile => TrackKind::Subtitle,
+            | Xsub | SubtitleFile | Text => TrackKind::Subtitle,
             Other => TrackKind::Other,
         }
     }
@@ -257,6 +287,9 @@ impl Track {
     /// several tracks share that, the number of the track follows it, such as
     /// `0xbd80` for the first AC-3 track of a DVD and `0xbd20` for its first
     /// subtitles.
+    ///
+    /// For FLV it is 8 for sound, 9 for video and 18 for text. If the track has a
+    /// number other than 0, that follows it, such as `0x801`.
     pub fn id(&self) -> u32 {
         self.id
     }
@@ -276,14 +309,15 @@ impl Track {
         self.codec
     }
 
-    /// The number that stands for the codec in the program map of MPEG-TS.
+    /// The number that stands for the codec in the program map of MPEG-TS, or in
+    /// each tag of FLV if there is no [`Track::fourcc`].
     /// Otherwise 0.
     pub fn stream_type(&self) -> u8 {
         self.stream_type
     }
 
     /// The four letters that stand for the codec of a video track in AVI, such as
-    /// `DX50`.
+    /// `DX50`, or of a track in FLV with Enhanced RTMP, such as `hvc1`.
     pub fn fourcc(&self) -> Option<[u8; 4]> {
         self.fourcc
     }
