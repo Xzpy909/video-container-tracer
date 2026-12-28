@@ -5,7 +5,7 @@ sound and subtitle tracks of a file and gives their contents to a decoder. It
 does not decode anything itself, and it does not write files.
 
 It is for the formats that [mkv-tracer](https://github.com/Xzpy909/mkv-tracer) and
-[mp4-tracer](https://github.com/Xzpy909/mp4-tracer) do not read. So far these are
+[mp4-tracer](https://github.com/Xzpy909/mp4-tracer) do not read. These are
 the MPEG family (transport streams, program streams, Video CDs and raw video),
 AVI, FLV, ASF (WMV and WMA), RealMedia, Ogg (OGV and OGM), raw DV, GXF, LXF,
 MXF, recordings of Windows Media Center (WTV and DVR-MS), TiVo, Topfield and PVA,

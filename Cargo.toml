@@ -1,6 +1,6 @@
 [package]
 name = "video-container-tracer"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.85"
 description = "Reads video containers, such as MPEG-TS, M2TS, MPEG-PS, AVI, FLV, WMV, RealMedia, Ogg, DV, GXF, LXF, MXF, WTV, DVR-MS, Bink, Smacker, PMF, USM, NSV, VIVO, NUT and Y4M, in safe Rust with no dependencies"
