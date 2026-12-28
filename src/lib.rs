@@ -10,10 +10,12 @@
 //! - MPEG program streams (`.mpg`), as on DVDs (`.vob`), from DVD recorders
 //!   (`.vro`) and on Video CDs (`.dat`)
 //! - MPEG-1 and MPEG-2 video without a container (`.m2v`)
+//! - AVI, also with the extensions of OpenDML and DivX (`.avi`, `.divx`)
 //!
 //! It is written from the public specifications: ISO/IEC 11172-1 and 13818-1
-//! (ITU-T H.222.0), ETSI EN 300 468, and those of the codecs, as far as they tell
-//! where a picture or a frame of sound starts and ends.
+//! (ITU-T H.222.0), ETSI EN 300 468, the AVI RIFF File Reference and the OpenDML
+//! extensions, and those of the codecs, as far as they tell where a picture or a
+//! frame of sound starts and ends.
 //!
 //! All times and durations are in nanoseconds.
 //!
@@ -39,6 +41,7 @@
 //! # }
 //! ```
 
+mod avi;
 mod bits;
 mod error;
 mod frames;
@@ -49,6 +52,7 @@ mod reader;
 mod source;
 mod track;
 mod ts;
+mod windows;
 
 pub use error::{Error, Result};
 pub use reader::{Format, Packet, Program, Reader};

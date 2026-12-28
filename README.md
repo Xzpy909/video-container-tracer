@@ -6,9 +6,10 @@ does not decode anything itself, and it does not write files.
 
 It is for the formats that [mkv-tracer](https://github.com/Xzpy909/mkv-tracer) and
 [mp4-tracer](https://github.com/Xzpy909/mp4-tracer) do not read. So far these are
-the MPEG family: transport streams, program streams, Video CDs and raw video. It is
-written from the public specifications: ISO/IEC 11172-1 and 13818-1 (ITU-T H.222.0),
-ETSI EN 300 468, and those of the codecs.
+the MPEG family (transport streams, program streams, Video CDs and raw video) and
+AVI. It is written from the public specifications: ISO/IEC 11172-1 and 13818-1
+(ITU-T H.222.0), ETSI EN 300 468, the AVI RIFF File Reference and the OpenDML
+extensions, and those of the codecs.
 
 ## What works
 
@@ -67,14 +68,42 @@ What is left out:
 - For video without a container of more than 32 MB, the duration is an estimate.
   The first seek reads everything before that place.
 
+### AVI
+
+| | |
+|---|---|
+| Files | `.avi` and `.divx`, also with several parts for more than 1 GB (OpenDML), without an index, or cut off |
+| Video | MPEG-4 Part 2 (DivX, Xvid), DivX 3 and Microsoft's versions of MPEG-4, H.264, HEVC, WMV, MPEG-1, MPEG-2, Motion JPEG, DV, VP8, uncompressed, and others by their four letters |
+| Sound | MP2, MP3, AC-3, DTS, AAC, uncompressed, and others by their number |
+| Subtitles | XSUB of DivX files, with start and duration, and subtitle files inside the AVI file (SRT, SSA) |
+| Times | Also with B-frames in MPEG-1, MPEG-2 and MPEG-4 Part 2, for which AVI does not tell them |
+| Seeking | With the index, to the last key packet before a time |
+
+Old DivX and Xvid files can have two pictures in a chunk. These become two packets,
+and the empty picture that follows is left out.
+
+What is left out:
+
+- Presentation times of H.264, HEVC and VC-1 with B-frames. Packets that are not
+  keys have only `decode_time` then, and the decoder has to put the pictures in
+  order. Key packets have the time of their place in the file.
+- Sound inside DV video, menus and chapters of DivX files, and changes of the
+  palette in old files with 256 colors
+- Languages of tracks, which are only in the name if at all
+
+If the index is missing or damaged, opening goes through the whole file.
+
 ### Tests with real files
 
 So far everything was tested with files made by FFmpeg or by hand, and not with
-real discs or broadcasts. For DVDs and Video CDs, files made by mplex, dvdauthor,
-spumux and vcdimager were tried once as well. Files of DVD recorders were only
-imitated by joining others. PGS, DTS-HD, AC-3 inside TrueHD, and the languages and
+real discs, broadcasts or old AVI files. For DVDs and Video CDs, files made by
+mplex, dvdauthor, spumux and vcdimager were tried once as well. Files of DVD
+recorders were only imitated by joining others.
+
+PGS, DTS-HD, AC-3 inside TrueHD, and the languages and
 pages of DVB subtitles and teletext were only tested with small streams made by
-hand. VVC, VC-1, MP1 and 3D video (MVC) were not tested at all.
+hand. The same goes for subtitle files in AVI, H.264 that is stored as in MP4, and
+damaged indexes. VVC, VC-1, WMV 9, MP1, DV and 3D video (MVC) were not tested at all.
 
 ## Use
 
@@ -97,7 +126,7 @@ while let Some(packet) = reader.next_packet()? {
 `Format::detect` tells from the first 2 KB whether this library can read a file.
 
 Unlike in MP4 and Matroska, H.264 and HEVC have start codes here, and the
-parameter sets are in the packets. For
+parameter sets are in the packets, or for some AVI files in `Track::config`. For
 [r264-tracer](https://github.com/Xzpy909/r264-tracer), divide them into NAL units:
 
 ```rust
@@ -119,7 +148,7 @@ cargo run --release --example packets -- clip.ts
 ## Plan
 
 1. **MPEG-TS and M2TS** (done)
-2. **MPEG-PS** (done) **and AVI:** also OpenDML and DivX
+2. **AVI and MPEG-PS** (done)
 3. **FLV and WMV:** also F4V and ASF
 4. **Older web formats:** RealMedia, Ogg video
 5. **Cameras and studios:** MXF, GXF, LXF, raw DV
@@ -130,7 +159,8 @@ cargo run --release --example packets -- clip.ts
 `Reader`, `Track` and `Packet` are the same for all formats. What is special about
 a format is in a folder of its own, such as `src/ts` and `src/ps`. `src/frames`
 divides streams into pictures and frames of sound, and `src/pes.rs` reads PES
-packets.
+packets. `src/windows.rs` has the headers and codec names of Windows, which are also
+in WMV.
 
 ## Tests
 
@@ -140,7 +170,8 @@ what FFmpeg reads from them. `tests/structure.rs` and `tests/program_stream.rs`
 build streams by hand for what FFmpeg does not write.
 
 Larger tests run on request. This one makes 41 files with FFmpeg, with many codecs
-and layouts, and compares every packet. It also seeks in longer files:
+and layouts, and 15 AVI files, and compares every packet. It also seeks in longer
+files, and needs 2.5 GB for a large one:
 
 ```sh
 cargo test --release --test ffmpeg_sweep -- --ignored

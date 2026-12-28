@@ -7,11 +7,12 @@
 
 mod common;
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use common::{File, crc32, open, packets};
-use video_container_tracer::{Codec, Format, Packet, TrackKind};
+use common::{File as Opened, crc32, open, packets};
+use video_container_tracer::{Codec, Format, Packet, Reader, TrackKind};
 
 const X264: &str = "-c:v libx264 -preset veryfast -g 25 -bf 2 -pix_fmt yuv420p";
 const AAC: &str = "-c:a aac";
@@ -472,7 +473,7 @@ fn seeking_in_a_long_file() {
 
 /// Compares with all packets after seeking to many times, up to one in
 /// milliseconds.
-fn seek_everywhere(name: &str, reader: &mut File, all: &[Packet], end: i64) {
+fn seek_everywhere(name: &str, reader: &mut Opened, all: &[Packet], end: i64) {
     let tracks = [&[0, 1][..], &[1]];
     for tracks in &tracks[..reader.tracks().len()] {
         reader.select(tracks);
@@ -490,5 +491,175 @@ fn seek_everywhere(name: &str, reader: &mut File, all: &[Packet], end: i64) {
                 assert_eq!(first.time, best.time, "{name} {time}");
             }
         }
+    }
+}
+
+/// Compares an AVI file with what ffprobe reads. This also checks the order in
+/// which FFmpeg shows the pictures.
+fn compare_avi(name: &str, options: &str, codecs: &[Codec]) {
+    let path = path(name);
+    let sources = "-y -f lavfi -i testsrc2=size=352x288:rate=25:duration=4 \
+         -f lavfi -i sine=frequency=440:sample_rate=48000:duration=4";
+    run("ffmpeg", &format!("{sources} {options}"), &path);
+    let arguments = "-show_data_hash crc32 -of csv=p=0 \
+         -show_entries packet=stream_index,dts_time,size,flags,data_hash";
+    let list = run("ffprobe", arguments, &path);
+    let shown = "-select_streams v:0 -show_entries frame=pkt_pos -of csv=p=0";
+    let shown = run("ffprobe", shown, &path);
+    let mut reader = Reader::open(File::open(&path).unwrap()).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    let ours: Vec<_> = reader.tracks().iter().map(|track| track.codec()).collect();
+    assert_eq!(ours, codecs, "{name}");
+    let duration = reader.duration().unwrap();
+    assert!(
+        (duration - 4_000_000_000).abs() < 200_000_000,
+        "{name}: {duration}"
+    );
+    let packets: Vec<_> = std::iter::from_fn(|| reader.next_packet().unwrap()).collect();
+    for (index, track) in reader.tracks().iter().enumerate() {
+        let ours: Vec<_> = packets.iter().filter(|p| p.track == index).collect();
+        let theirs: Vec<Vec<&str>> = list
+            .lines()
+            .map(|line| line.split(',').collect())
+            .filter(|fields: &Vec<&str>| fields[0] == index.to_string())
+            .collect();
+        println!("{name}: {:?}, {} packets", track.codec(), ours.len());
+        assert_eq!(ours.len(), theirs.len(), "{name}: track {index}");
+        let is_video = track.kind() == TrackKind::Video;
+        let has_all_times = ours.iter().all(|packet| packet.time.is_some());
+        let mut times: Vec<_> = ours.iter().map(|p| p.time.or(p.decode_time)).collect();
+        times.sort();
+        for ((packet, fields), time) in ours.iter().zip(&theirs).zip(times) {
+            let expected = (fields[1].parse::<f64>().unwrap() * 1e9) as i64;
+            // The places of frames in chunks are not exact in FFmpeg.
+            let tolerance = if is_video { 1000 } else { 30_000_000 };
+            let difference = (time.unwrap() - expected).abs();
+            // It multiplies the times of DTS with the size of the frames.
+            let is_wrong = track.codec() == Codec::Dts;
+            assert!(
+                is_wrong || difference <= tolerance,
+                "{name}: {fields:?} {time:?}"
+            );
+            assert!(packet.decode_time <= packet.time || packet.time.is_none());
+            assert_eq!(packet.data.len().to_string(), fields[2], "{name}");
+            assert_eq!(
+                packet.is_key,
+                fields[3].starts_with('K'),
+                "{name}: {fields:?}"
+            );
+            let hash = format!("CRC32:{:08x}", crc32(&packet.data));
+            assert_eq!(hash, fields[4], "{name}: {fields:?}");
+        }
+        if is_video && has_all_times {
+            let mut ours = ours;
+            ours.sort_by_key(|packet| packet.time);
+            // FFmpeg means the contents of the chunk.
+            let ours: Vec<_> = ours.iter().map(|p| (p.offset + 8).to_string()).collect();
+            let theirs: Vec<_> = shown.lines().map(|line| line.trim_matches(',')).collect();
+            assert_eq!(ours, theirs, "{name}");
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs FFmpeg"]
+fn avi_matches_ffmpeg() {
+    use Codec::*;
+    for (name, options, codecs) in [
+        (
+            "mp3.avi",
+            "-c:v mpeg4 -bf 2 -g 25 -c:a libmp3lame",
+            [Mpeg4Video, Mp3],
+        ),
+        (
+            "vbr.avi",
+            "-c:v mpeg4 -g 25 -c:a libmp3lame -q:a 4",
+            [Mpeg4Video, Mp3],
+        ),
+        (
+            "mpeg2.avi",
+            "-c:v mpeg2video -bf 2 -c:a mp2",
+            [Mpeg2Video, Mp3],
+        ),
+        (
+            "mpeg1.avi",
+            "-c:v mpeg1video -bf 1 -c:a ac3",
+            [Mpeg1Video, Ac3],
+        ),
+        (
+            "h264.avi",
+            "-c:v libx264 -bf 2 -pix_fmt yuv420p -c:a aac",
+            [H264, Aac],
+        ),
+        (
+            "baseline.avi",
+            "-c:v libx264 -profile:v baseline -pix_fmt yuv420p -c:a aac",
+            [H264, Aac],
+        ),
+        (
+            "hevc.avi",
+            "-c:v libx265 -vtag HEVC -x265-params log-level=none -c:a dca -strict -2",
+            [Hevc, Dts],
+        ),
+        (
+            "div3.avi",
+            "-c:v msmpeg4 -g 25 -c:a adpcm_ms",
+            [MsMpeg4V3, Other],
+        ),
+        (
+            "mp42.avi",
+            "-c:v msmpeg4v2 -g 25 -c:a pcm_s16le -ac 2",
+            [MsMpeg4V2, Pcm],
+        ),
+        ("wmv1.avi", "-c:v wmv1 -g 25 -c:a wmav2", [Wmv1, Other]),
+        ("wmv2.avi", "-c:v wmv2 -g 25 -c:a pcm_u8", [Wmv2, Pcm]),
+        ("mjpeg.avi", "-c:v mjpeg -c:a pcm_f32le", [Mjpeg, Pcm]),
+        (
+            "huffyuv.avi",
+            "-c:v huffyuv -c:a pcm_s24le -ac 6",
+            [Other, Pcm],
+        ),
+        ("vp8.avi", "-c:v libvpx -g 25 -c:a mp2", [Vp8, Mp3]),
+        (
+            "raw.avi",
+            "-c:v rawvideo -pix_fmt yuyv422 -c:a pcm_s16le",
+            [Uncompressed, Pcm],
+        ),
+    ] {
+        compare_avi(name, options, &codecs);
+    }
+}
+
+/// FFmpeg starts another part of the file after 1 GB. This needs 2.5 GB in the
+/// folder for temporary files.
+#[test]
+#[ignore = "needs FFmpeg"]
+fn large_avi() {
+    let path = path("large.avi");
+    let options = "-y -f lavfi -i testsrc2=size=1920x1080:rate=25:duration=30 \
+         -f lavfi -i sine=frequency=440:sample_rate=48000:duration=30 \
+         -c:v rawvideo -pix_fmt yuv420p -c:a pcm_s16le";
+    run("ffmpeg", options, &path);
+    let length = std::fs::metadata(&path).unwrap().len();
+    let mut reader = Reader::open(File::open(&path).unwrap()).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(length > 2 << 30);
+    assert_eq!(reader.duration(), Some(30_000_000_000));
+    let mut offsets = Vec::new();
+    let mut size = 0;
+    while let Some(packet) = reader.next_packet().unwrap() {
+        size += packet.data.len();
+        if packet.track == 0 {
+            assert_eq!(packet.time, Some(offsets.len() as i64 * 40_000_000));
+            offsets.push(packet.offset);
+        }
+    }
+    assert_eq!(offsets.len(), 750);
+    assert_eq!(size, 750 * 1920 * 1080 * 3 / 2 + 30 * 48000 * 2);
+    for number in (0..750).step_by(33) {
+        reader.seek(number as i64 * 40_000_000 + 1).unwrap();
+        let first = std::iter::from_fn(|| reader.next_packet().unwrap());
+        let first = first.take(100).find(|packet| packet.track == 0).unwrap();
+        assert_eq!(first.offset, offsets[number]);
     }
 }

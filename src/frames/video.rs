@@ -29,6 +29,11 @@ pub(super) struct Unit {
     pub is_key: bool,
     /// Whether this part of a picture needs no other picture.
     pub is_intra: bool,
+    /// Whether the picture is shown before the one that is stored before it. Only
+    /// for MPEG-1, MPEG-2 and MPEG-4 Part 2.
+    pub is_bidirectional: bool,
+    /// Whether the picture only says that nothing changes.
+    pub is_empty: bool,
     /// If the picture is one of the two fields of a frame.
     pub field: Option<Field>,
     /// What is known so far about how the picture is shown.
@@ -116,6 +121,69 @@ struct Picture {
     display: Option<Display>,
     /// Where its first start code is, which may be after a zero.
     start: usize,
+}
+
+/// A picture in data that has only whole ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct StoredPicture {
+    /// Where it ends.
+    pub end: usize,
+    pub is_key: bool,
+    pub is_intra: bool,
+    /// As in `Unit`.
+    pub is_bidirectional: bool,
+    pub is_empty: bool,
+}
+
+/// Looks at pictures that the container divides already.
+pub(crate) struct Pictures(Parser);
+
+impl Pictures {
+    pub fn new(codec: Codec) -> Option<Pictures> {
+        Parser::new(codec).map(Pictures)
+    }
+
+    /// Finds the pictures in some data. The last one ends with the data.
+    pub fn find(&mut self, data: &[u8]) -> Vec<StoredPicture> {
+        let mut found: Vec<StoredPicture> = Vec::new();
+        // Whether something for the next picture has come.
+        let mut is_new = true;
+        let mut next = find_start_code(data, 0);
+        while let Some(start) = next {
+            next = find_start_code(data, start + 3);
+            let end = next.unwrap_or(data.len());
+            let unit = self.0.unit(&data[start + 3..end]);
+            if matches!(unit.role, Role::Header | Role::Start) && !is_new {
+                is_new = true;
+                if let Some(last) = found.last_mut() {
+                    last.end = start;
+                }
+            }
+            if unit.role == Role::Start && is_new {
+                is_new = false;
+                found.push(StoredPicture {
+                    end: data.len(),
+                    is_key: unit.is_key,
+                    is_intra: unit.is_intra,
+                    is_bidirectional: unit.is_bidirectional,
+                    is_empty: unit.is_empty,
+                });
+            }
+        }
+        if let Some(last) = found.last_mut() {
+            last.end = data.len();
+        }
+        found
+    }
+
+    pub fn info(&self) -> Option<&VideoInfo> {
+        self.0.info()
+    }
+
+    /// Whether H.264 has its pictures in the order in which they are shown.
+    pub fn is_in_order(&self) -> bool {
+        matches!(&self.0, Parser::H264(parser) if parser.is_in_order)
+    }
 }
 
 /// Damaged streams must not fill the memory.

@@ -11,7 +11,7 @@ use crate::frames::{Frame, Framer, Mark, PictureClock, precise_time, set_time, v
 use crate::pes::nanoseconds;
 use crate::source::Source;
 use crate::ts::{descriptors, tables};
-use crate::{Codec, Error, Format, Packet, Program, Result, Track};
+use crate::{Codec, Error, Packet, Program, Result, Track};
 
 /// The time that counts as 0, in units of 1/90000 seconds, so that decoding can
 /// start earlier.
@@ -181,10 +181,6 @@ impl<R: Read + Seek> Demuxer<R> {
             demuxer.duration = demuxer.estimate()?;
         }
         Ok(demuxer)
-    }
-
-    pub fn format(&self) -> Format {
-        Format::MpegVideo
     }
 
     pub fn tracks(&self) -> &[Track] {

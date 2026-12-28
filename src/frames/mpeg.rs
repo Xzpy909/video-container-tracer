@@ -8,7 +8,7 @@ use crate::VideoInfo;
 use crate::bits::{Bits, unescape};
 
 /// Divides both by what they have in common.
-fn reduced((mut a, mut b): (u32, u32)) -> (u32, u32) {
+pub(crate) fn reduced((mut a, mut b): (u32, u32)) -> (u32, u32) {
     let (first, second) = (a, b);
     while b > 0 {
         (a, b) = (b, a % b);
@@ -58,6 +58,7 @@ impl Mpeg {
                 Unit {
                     role: Role::Start,
                     is_key: kind == Some(1),
+                    is_bidirectional: kind == Some(3),
                     display: self.display,
                     ..Unit::default()
                 }
@@ -191,6 +192,8 @@ impl Mpeg {
 
 #[derive(Default)]
 pub(super) struct Mpeg4 {
+    /// How many bits the time of a picture has, if known.
+    time_bits: Option<usize>,
     pub info: Option<VideoInfo>,
 }
 
@@ -205,68 +208,83 @@ impl Mpeg4 {
             _ => Role::Other,
         };
         if matches!(code, 0x20..=0x2f) {
-            self.info = layer(contents).or(self.info.take());
+            self.info = self.layer(contents).or(self.info.take());
         }
+        let kind = contents.first().filter(|_| code == 0xb6);
+        let kind = kind.map(|byte| byte >> 6);
         Unit {
             role,
-            is_key: code == 0xb6 && contents.first().is_some_and(|byte| byte >> 6 == 0),
+            is_key: kind == Some(0),
+            is_bidirectional: kind == Some(2),
+            is_empty: kind.is_some() && self.is_coded(contents) == Some(false),
             ..Unit::default()
         }
     }
-}
 
-/// Reads the header of a video object layer.
-fn layer(data: &[u8]) -> Option<VideoInfo> {
-    let mut bits = Bits::new(data);
-    bits.skip(9)?;
-    let version = match bits.flag()? {
-        true => {
-            let version = bits.read(4)?;
-            bits.skip(3)?;
-            version
-        }
-        false => 1,
-    };
-    let pixel_aspect = match bits.read(4)? {
-        1 => Some((1, 1)),
-        2 => Some((12, 11)),
-        3 => Some((10, 11)),
-        4 => Some((16, 11)),
-        5 => Some((40, 33)),
-        15 => Some((bits.read(8)?, bits.read(8)?)),
-        _ => None,
-    };
-    if bits.flag()? {
-        bits.skip(3)?;
+    /// Whether a picture has contents. Otherwise it is the same as before.
+    fn is_coded(&self, data: &[u8]) -> Option<bool> {
+        let mut bits = Bits::new(data);
+        bits.skip(2)?;
+        while bits.flag()? {}
+        bits.skip(self.time_bits? + 2)?;
+        bits.flag()
+    }
+
+    /// Reads the header of a video object layer.
+    fn layer(&mut self, data: &[u8]) -> Option<VideoInfo> {
+        let mut bits = Bits::new(data);
+        bits.skip(9)?;
+        let version = match bits.flag()? {
+            true => {
+                let version = bits.read(4)?;
+                bits.skip(3)?;
+                version
+            }
+            false => 1,
+        };
+        let pixel_aspect = match bits.read(4)? {
+            1 => Some((1, 1)),
+            2 => Some((12, 11)),
+            3 => Some((10, 11)),
+            4 => Some((16, 11)),
+            5 => Some((40, 33)),
+            15 => Some((bits.read(8)?, bits.read(8)?)),
+            _ => None,
+        };
         if bits.flag()? {
-            bits.skip(79)?;
+            bits.skip(3)?;
+            if bits.flag()? {
+                bits.skip(79)?;
+            }
         }
-    }
-    let shape = bits.read(2)?;
-    if shape == 3 && version != 1 {
-        bits.skip(4)?;
-    }
-    bits.skip(1)?;
-    let resolution = bits.read(16)?;
-    bits.skip(1)?;
-    if bits.flag()? {
+        let shape = bits.read(2)?;
+        if shape == 3 && version != 1 {
+            bits.skip(4)?;
+        }
+        bits.skip(1)?;
+        let resolution = bits.read(16)?;
+        bits.skip(1)?;
         // As many bits as the largest number below the resolution needs.
         let count = u32::BITS - resolution.saturating_sub(1).leading_zeros();
-        bits.skip(count.max(1) as usize)?;
+        let count = count.max(1) as usize;
+        self.time_bits = Some(count);
+        if bits.flag()? {
+            bits.skip(count)?;
+        }
+        // Only rectangles have a size here.
+        if shape != 0 {
+            return None;
+        }
+        bits.skip(1)?;
+        let width = bits.read(13)?;
+        bits.skip(1)?;
+        let height = bits.read(13)?;
+        Some(VideoInfo {
+            width,
+            height,
+            pixel_aspect: pixel_aspect.filter(|aspect| aspect.0 > 0 && aspect.1 > 0),
+        })
     }
-    // Only rectangles have a size here.
-    if shape != 0 {
-        return None;
-    }
-    bits.skip(1)?;
-    let width = bits.read(13)?;
-    bits.skip(1)?;
-    let height = bits.read(13)?;
-    Some(VideoInfo {
-        width,
-        height,
-        pixel_aspect: pixel_aspect.filter(|aspect| aspect.0 > 0 && aspect.1 > 0),
-    })
 }
 
 #[derive(Default)]

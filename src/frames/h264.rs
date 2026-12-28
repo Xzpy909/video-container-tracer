@@ -15,6 +15,8 @@ pub(super) struct Parser {
     pictures: Vec<Option<u8>>,
     last: Option<Slice>,
     pub info: Option<VideoInfo>,
+    /// Whether pictures are always shown in the order in which they are stored.
+    pub is_in_order: bool,
 }
 
 /// What a sequence parameter set says about slice headers.
@@ -89,7 +91,7 @@ impl Parser {
                     frame: slice.frame_number,
                 })
             }),
-            display: None,
+            ..Unit::default()
         }
     }
 
@@ -150,7 +152,10 @@ impl Parser {
             }
         }
         let frame_number_bits = bits.unsigned().filter(|&bits| bits <= 12)? + 4;
-        match bits.unsigned()? {
+        let order_type = bits.unsigned()?;
+        // The Baseline Profile has no B-slices.
+        self.is_in_order = order_type == 2 || profile == 66;
+        match order_type {
             0 => {
                 bits.unsigned()?;
             }

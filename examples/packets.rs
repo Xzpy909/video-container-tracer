@@ -33,6 +33,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     for (index, track) in reader.tracks().iter().enumerate() {
         print!("track {index}: {:?}, ID {}", track.codec(), track.id());
+        if let Some(name) = track.name() {
+            print!(", {name}");
+        }
         if let Some(language) = track.language() {
             print!(", {language}");
         }

@@ -604,6 +604,7 @@ impl<R: Read + Seek> Demuxer<R> {
                 decoding: found.decoding,
                 is_random_access: *is_random_access,
                 offset: *offset,
+                ..Mark::default()
             };
             header = std::mem::take(data);
             contents = &header[size..];

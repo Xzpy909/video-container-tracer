@@ -33,7 +33,6 @@ const MAX_UNKNOWN_SOUND: usize = 64 << 10;
 
 pub(crate) struct Demuxer<R> {
     packs: Packs<R>,
-    format: Format,
     /// Where the next pack or packet is.
     position: u64,
     /// Whether everything was read.
@@ -206,7 +205,6 @@ impl<R: Read + Seek> Demuxer<R> {
     pub fn open(source: Source<R>, format: Format) -> Result<Demuxer<R>> {
         let mut demuxer = Demuxer {
             packs: Packs::open(source, format)?,
-            format,
             position: 0,
             is_at_end: false,
             clock: None,
@@ -239,10 +237,6 @@ impl<R: Read + Seek> Demuxer<R> {
         demuxer.finds_segments = true;
         demuxer.go_to(0);
         Ok(demuxer)
-    }
-
-    pub fn format(&self) -> Format {
-        self.format
     }
 
     pub fn tracks(&self) -> &[Track] {
@@ -565,8 +559,8 @@ impl<R: Read + Seek> Demuxer<R> {
         let mark = Mark {
             presentation: header.presentation,
             decoding: header.decoding,
-            is_random_access: false,
             offset: position,
+            ..Mark::default()
         };
         let data = self.packs.contents(range);
         stream
