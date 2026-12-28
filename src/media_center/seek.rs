@@ -33,9 +33,18 @@ impl<R: Read + Seek> Demuxer<R> {
             // Pictures do not tell how long they last, but others do.
             for times in times.iter_mut().filter(|times| times.len() > 1) {
                 times.sort_unstable();
-                let steps = times.windows(2).rev().take(8).map(|two| two[1] - two[0]);
+                let steps = times
+                    .windows(2)
+                    .rev()
+                    .take(8)
+                    .map(|two| two[1].saturating_sub(two[0]));
                 let last = times[times.len() - 1];
-                end = end.max(steps.filter(|&step| step > 0).min().map(|step| last + step));
+                end = end.max(
+                    steps
+                        .filter(|&step| step > 0)
+                        .min()
+                        .map(|step| last.saturating_add(step)),
+                );
             }
             let has_enough = self.tracks.iter().zip(&times).all(|(track, times)| {
                 let is_there = track.video.is_some() && !track.is_encrypted;
@@ -43,7 +52,7 @@ impl<R: Read + Seek> Demuxer<R> {
             });
             end = end.or(self.encrypted.map(|(_, last)| last));
             if (has_enough && end.is_some()) || from == first || size >= PROBE {
-                let end = end.map(|end| end - self.base);
+                let end = end.map(|end| end.saturating_sub(self.base));
                 return Ok(end.filter(|&end| end > 0));
             }
             size *= 2;

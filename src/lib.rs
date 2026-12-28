@@ -23,6 +23,8 @@
 //! - Recordings of TiVo (`.ty`, `.tmf`), and what the encrypted ones (`.TiVo`) contain
 //! - Bink and Smacker, the formats of films in games (`.bik`, `.smk`)
 //! - FLIC of Autodesk Animator (`.fli`, `.flc`), and ANIM of the Amiga (`.anim`), also with sound
+//! - PMF of the PSP (`.pmf`), and USM of CRI in many games (`.usm`)
+//! - NSV (`.nsv`) and VIVO (`.viv`), early formats for video on the web
 //!
 //! It is written from the public specifications: ISO/IEC 11172-1 and 13818-1
 //! (ITU-T H.222.0), ETSI EN 300 468, the AVI RIFF File Reference and the OpenDML
@@ -31,7 +33,8 @@
 //! SMPTE ST 314 and ST 370 for DV, SMPTE ST 360 and RDD 14 for GXF, SMPTE ST 377-1
 //! and those that go with it for MXF, and those of
 //! the codecs, as far as they tell where a picture or a frame of sound starts and ends.
-//! RealVideo, RealAudio, OGM, LXF, TiVo, WTV, DVR-MS, Bink and Smacker have none that is public, so what
+//! RealVideo, RealAudio, OGM, LXF, TiVo, WTV, DVR-MS, Bink, Smacker, PMF, USM, NSV and
+//! VIVO have none that is public, so what
 //! is known about them is
 //! from others.
 //!
@@ -65,6 +68,7 @@ mod avi;
 mod bits;
 mod dv;
 mod error;
+mod flow;
 mod flv;
 mod frames;
 mod language;

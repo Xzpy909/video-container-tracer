@@ -6,6 +6,7 @@
 //! contents.
 
 mod packs;
+mod psp;
 mod seek;
 mod segments;
 
@@ -17,6 +18,7 @@ use crate::ts::{descriptors, tables};
 use crate::{Codec, Descriptor, Error, Packet, Program, Result, Track, TrackKind};
 use packs::EXTENDED;
 pub(crate) use packs::{Item, Kind, PRIVATE_1, Pack, Packets, Packs, detect, packet};
+use psp::SteadyClock;
 use segments::Segment;
 
 /// How much to read to find the tracks. Some come later than others.
@@ -124,6 +126,8 @@ struct Known {
     framer: Framer,
     /// For video that may lack times.
     clock: Option<PictureClock>,
+    /// For video of the PSP.
+    steady: Option<SteadyClock>,
 }
 
 /// What a packet belongs to.
@@ -151,6 +155,7 @@ impl Contents {
                 codec => Framer::new(codec),
             },
             clock: has_clock.then(PictureClock::default),
+            steady: None,
         }))
     }
 
@@ -159,9 +164,11 @@ impl Contents {
             Contents::Unknown { parts } => parts.clear(),
             Contents::Known(known) => {
                 let clock = known.clock.as_ref().map(PictureClock::restarted);
+                let steady = known.steady.as_ref().map(SteadyClock::restarted);
                 *self = Contents::known(known.codec);
                 if let Contents::Known(known) = self {
                     known.clock = clock;
+                    known.steady = steady;
                 }
             }
         }
@@ -494,6 +501,16 @@ impl<P: Packets> Demuxer<P> {
                 _ => None,
             };
         }
+        if self.packs.is_psp() && id == PRIVATE_1 {
+            // After the number of the track, there is one more byte and where the next
+            // frame starts.
+            let &number = data.first()?;
+            let codec = match number {
+                0..=0x0f => Codec::Atrac3Plus,
+                _ => Codec::Other,
+            };
+            return route(Some(number), 4, Some(codec));
+        }
         match id {
             0xc0..=0xef => route(None, 0, in_map()),
             EXTENDED => match header.extension? {
@@ -637,13 +654,20 @@ impl<P: Packets> Demuxer<P> {
             codec,
             framer,
             clock,
+            steady,
         } = &mut **known;
         let codec = *codec;
+        if self.packs.is_psp() && codec == Codec::H264 && steady.is_none() {
+            *steady = Some(SteadyClock::default());
+        }
         let needs_time = P::HAS_ROUGH_CLOCK && codec.kind() == TrackKind::Audio;
         let mut frames = Vec::new();
         let state = stream.track.map(|track| self.states[track]);
         let mut start = state.map_or(Start::Now, |state| state.start);
         while let Some(mut frame) = framer.next_frame() {
+            if let Some(steady) = steady {
+                steady.complete(&mut frame);
+            }
             match &mut start {
                 Start::Now => {}
                 // The rest of a PES packet comes before the next time.
@@ -657,6 +681,9 @@ impl<P: Packets> Demuxer<P> {
                     if frame.offset == key.position && frame.presentation.is_none() {
                         set_time(&mut frame, key.time);
                         frame.decoding = key.decoding;
+                        if let Some(steady) = steady {
+                            steady.complete(&mut frame);
+                        }
                     }
                 }
                 Start::AtKey | Start::At(_) => continue,

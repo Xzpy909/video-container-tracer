@@ -44,6 +44,11 @@ pub(crate) trait Packets {
     /// The size of everything, in the same units as positions.
     fn length(&self) -> u64;
 
+    /// Whether it is from the PSP, where private streams have other contents.
+    fn is_psp(&self) -> bool {
+        false
+    }
+
     /// Where a position is in the file.
     fn offset(&self, position: u64) -> u64;
 
@@ -87,6 +92,8 @@ pub(crate) trait Packets {
 
 pub(crate) struct Packs<R> {
     source: Source<R>,
+    /// How large the header of a file of the PSP is, which is left out.
+    psp: Option<u64>,
     /// Where the sectors start, if there are any.
     sectors: Option<u64>,
     /// The last sector that was read, and its number.
@@ -280,17 +287,37 @@ fn find_sectors(data: &[u8]) -> Option<u64> {
 }
 
 pub(crate) fn detect(start: &[u8]) -> Option<Format> {
+    if psp_header(start).is_some() {
+        return Some(Format::Psmf);
+    }
     if find_sectors(start).is_some() {
         return Some(Format::VideoCd);
     }
     is_program_stream(start).then_some(Format::MpegPs)
 }
 
+/// The size of the header that files of the PSP (PSMF) have before the program stream.
+fn psp_header(start: &[u8]) -> Option<u64> {
+    let &[b'P', b'S', b'M', b'F', b'0', _, _, _, a, b, c, d] = start.first_chunk()? else {
+        return None;
+    };
+    let size = u32::from_be_bytes([a, b, c, d]);
+    (size >= 16).then_some(size.into())
+}
+
 impl<R: Read + Seek> Packs<R> {
-    pub fn open(source: Source<R>, format: Format) -> Result<Packs<R>> {
+    pub fn open(mut source: Source<R>, format: Format) -> Result<Packs<R>> {
+        let mut psp = None;
+        if format == Format::Psmf {
+            let mut start = [0; 16];
+            let count = source.read_at(0, &mut start)?;
+            psp = psp_header(&start[..count]);
+            source.skip(psp.unwrap_or(0));
+        }
         let length = source.length();
         let mut packs = Packs {
             source,
+            psp,
             sectors: None,
             sector: (u64::MAX, Vec::new()),
             length,
@@ -488,13 +515,17 @@ impl<R: Read + Seek> Packets for Packs<R> {
         self.length
     }
 
+    fn is_psp(&self) -> bool {
+        self.psp.is_some()
+    }
+
     fn offset(&self, position: u64) -> u64 {
         match self.sectors {
             Some(first) => {
                 let sector = first + position / CONTENTS_SIZE * SECTOR;
                 sector + CONTENTS.start as u64 + position % CONTENTS_SIZE
             }
-            None => position,
+            None => position + self.psp.unwrap_or(0),
         }
     }
 
