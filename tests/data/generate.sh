@@ -45,6 +45,8 @@ make vp8.ogv -c:v libvpx -b:v 60k -g 12 -c:a libopus -ac 1 -b:a 16k
 # MXF as from a camera, with interlaced MPEG-2 and two tracks of uncompressed sound.
 make clip.mxf -map 0 -map 1 -map 1 -c:v mpeg2video -b:v 60k -g 12 -bf 2 \
     -flags +ildct+ilme -aspect 16:9 -c:a pcm_s16le -ac 1 -t 0.6
+# As from Windows Media Center.
+make clip.wtv -c:v mpeg2video -b:v 60k -g 12 -bf 2 -c:a mp2 -ac 1 -b:a 32k
 # OGM with Xvid, MP3 and text, which needs ogmmerge of ogmtools.
 ffmpeg -v error -y -f lavfi -i testsrc2=size=64x48:rate=25:duration=2 \
     -f lavfi -i sine=frequency=440:sample_rate=48000:duration=2 -fflags +bitexact \

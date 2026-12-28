@@ -18,6 +18,7 @@
 //! - DV without a container (`.dv`), also with its sound
 //! - GXF and LXF of servers for television (`.gxf`, `.lxf`)
 //! - MXF of cameras, editing programs, broadcasters and digital cinema (`.mxf`)
+//! - WTV and DVR-MS of Windows Media Center (`.wtv`, `.dvr-ms`)
 //!
 //! It is written from the public specifications: ISO/IEC 11172-1 and 13818-1
 //! (ITU-T H.222.0), ETSI EN 300 468, the AVI RIFF File Reference and the OpenDML
@@ -26,7 +27,7 @@
 //! SMPTE ST 314 and ST 370 for DV, SMPTE ST 360 and RDD 14 for GXF, SMPTE ST 377-1
 //! and those that go with it for MXF, and those of
 //! the codecs, as far as they tell where a picture or a frame of sound starts and ends.
-//! RealVideo, RealAudio, OGM and LXF have none that is public, so what is known about them is
+//! RealVideo, RealAudio, OGM, LXF, WTV and DVR-MS have none that is public, so what is known about them is
 //! from others.
 //!
 //! All times and durations are in nanoseconds.
@@ -62,6 +63,7 @@ mod flv;
 mod frames;
 mod language;
 mod lengths;
+mod media_center;
 mod mxf;
 mod ogg;
 mod pes;

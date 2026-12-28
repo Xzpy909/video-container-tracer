@@ -7,9 +7,9 @@ does not decode anything itself, and it does not write files.
 It is for the formats that [mkv-tracer](https://github.com/Xzpy909/mkv-tracer) and
 [mp4-tracer](https://github.com/Xzpy909/mp4-tracer) do not read. So far these are
 the MPEG family (transport streams, program streams, Video CDs and raw video),
-AVI, FLV, ASF (WMV and WMA), RealMedia, Ogg (OGV and OGM), raw DV, GXF, LXF and
-MXF. It is written from the public specifications: ISO/IEC 11172-1 and 13818-1
-(ITU-T H.222.0), ETSI EN 300 468, the
+AVI, FLV, ASF (WMV and WMA), RealMedia, Ogg (OGV and OGM), raw DV, GXF, LXF,
+MXF, and the recordings of Windows Media Center (WTV and DVR-MS). It is written from
+the public specifications: ISO/IEC 11172-1 and 13818-1 (ITU-T H.222.0), ETSI EN 300 468, the
 AVI RIFF File Reference and the OpenDML extensions, Adobe's specification of FLV,
 Enhanced RTMP, the Advanced Systems Format Specification, the RealMedia File Format,
 RFC 3533 for Ogg, IEC 61834 and SMPTE ST 314 and ST 370 for DV, SMPTE ST 360 and
@@ -17,7 +17,7 @@ RDD 14 for GXF, SMPTE ST 377-1 and those that go with it for MXF, and those of t
 codecs. RealVideo and RealAudio have none that is
 public. What is needed of them here is known from FFmpeg and others who worked it out.
 OGM and LXF never had one either, so these parts follow real files, and those of
-ogmtools or what FFmpeg knows.
+ogmtools or what FFmpeg knows. The same goes for WTV, and for what DVR-MS adds to ASF.
 
 ## What works
 
@@ -150,8 +150,9 @@ What is left out:
   decoding, as with FFmpeg. It is the same as in AVI then.
 - Which video tracks show the same with different bit rates. All of them are
   listed.
-- Sound of recordings of Windows Media Center (`.dvr-ms`), and the correct times in
-  them. They are ASF, but have extensions of their own.
+
+Recordings of Windows Media Center (`.dvr-ms`) are ASF too, but have extensions of their
+own. They are a format of their own here, which is described below.
 
 ### RealMedia
 
@@ -279,7 +280,46 @@ What is left out:
 - Presentation times of H.264 and HEVC with B-frames if the index does not have them, as
   in files of FFmpeg
 
+### WTV and DVR-MS
+
+| | |
+|---|---|
+| Files | `.wtv` and `.dvr-ms`, the recordings of Windows Media Center, also cut off or with damaged parts |
+| Video | MPEG-2, H.264, MPEG-1, and others by their four letters |
+| Sound | MP2, AC-3, E-AC-3, AAC (ADTS and LATM), and others by their number |
+| Subtitles | DVB subtitles and teletext with languages and pages, captions of North America (CEA-608 and CEA-708). The parts of a DVB subtitle are joined |
+| Times | Of each picture, sound and subtitle, from the first picture or sound on |
+| Seeking | To the last key picture before a time, without an index |
+| Also | Which sound is for users with visual or hearing impairments |
+
+The files often say something wrong about the codecs, such as MPEG-2 for H.264, so these
+are found out from the contents.
+
+Windows stores teletext as whole pages. They are put back into the form of a broadcast,
+so that they are the same as from MPEG-TS. Captions of CEA-608 and CEA-708 are in one
+stream in the file, and become two tracks with the same `Track::id`. Many programs have
+their captions only inside the video, where they stay.
+
+What is left out:
+
+- Recordings with copy protection. Their tracks are listed as encrypted and have no
+  packets. If a file only says that it is protected but can be read, it is read.
+- Titles, descriptions, channels, cover art and other metadata
+- `decode_time`, because the files do not have it. The packets are in the order of
+  decoding.
+- The tables of the broadcast in WTV, which are tracks of the kind `Other`
+- If the type of a stream changes in the middle, what follows is another track. After
+  seeking over a change that was not read yet, it is not noticed until the next one.
+
 ### Tests with real files
+
+WTV was tried with 14 public files and DVR-MS with 20, up to 1 GB large. The contents of
+all 526,000 packets of sound and video are the same as in FFmpeg, except that FFmpeg divides
+some pictures of H.264 with two fields, and leaves out some zeros between pictures. The
+times are the same too, except that FFmpeg does not count from the first one, and is wrong
+for a few frames of AC-3 at the start. Seeking finds the right places. DVB subtitles,
+teletext and captions were compared with the parts in the files. None of the files is
+encrypted, so this was only tested with files made by hand.
 
 MXF was tried with 124 public files, many of them from reports of errors. 23 of these
 were only the first 42 MB of larger ones. 122 can be read. The other two have no start,
@@ -348,7 +388,8 @@ while let Some(packet) = reader.next_packet()? {
 }
 ```
 
-`Format::detect` tells from the first 2 KB whether this library can read a file.
+`Format::detect` tells from the first 2 KB whether this library can read a file. DVR-MS
+looks like other ASF files there, and needs 128 KB.
 
 Unlike in MP4 and Matroska, H.264 and HEVC have start codes here, and the
 parameter sets are in the packets, or for FLV and some AVI, ASF and MXF files in
@@ -379,7 +420,7 @@ cargo run --release --example packets -- clip.ts
 3. **FLV and WMV** (done)
 4. **Older web formats:** RealMedia and Ogg video (done)
 5. **Cameras and studios:** MXF, GXF, LXF, raw DV (done)
-6. **TV recordings:** WTV, DVR-MS (an extension of ASF), TiVo, Topfield, PVA
+6. **TV recordings:** WTV and DVR-MS (done), TiVo, Topfield, PVA
 7. **Raw video:** NUT, Y4M
 8. **Games and history:** Bink, Smacker, CRI, PSP, NSV, VIVO, FLIC, Amiga ANIM
 
@@ -388,7 +429,7 @@ a format is in a folder of its own, such as `src/ts` and `src/ps`. `src/frames`
 divides streams into pictures and frames of sound, and `src/pes.rs` reads PES
 packets. `src/windows.rs` has the headers and codec names of Windows, which are also
 in WMV. `src/dv` reads frames of DV and the sound in them, also for AVI, and
-`src/server` reads both GXF and LXF. `src/lengths.rs` converts H.264, HEVC and VVC that are stored as in MP4.
+`src/server` reads both GXF and LXF, and `src/media_center` both WTV and DVR-MS. `src/lengths.rs` converts H.264, HEVC and VVC that are stored as in MP4.
 
 ## Tests
 
@@ -396,13 +437,13 @@ in WMV. `src/dv` reads frames of DV and the sound in them, also for AVI, and
 `tests/data/generate.sh` from synthetic pictures and sound, and are compared with
 what FFmpeg reads from them. `tests/structure.rs` and `tests/program_stream.rs`
 build streams by hand for what FFmpeg does not write, and so do `tests/dv.rs`,
-`tests/server.rs` and `tests/mxf.rs`. One clip, `clip.ogm`, comes from
+`tests/server.rs`, `tests/mxf.rs` and `tests/media_center.rs`. One clip, `clip.ogm`, comes from
 ogmtools.
 
 Larger tests run on request. This one makes 41 files with FFmpeg, with many codecs
 and layouts, 15 AVI files, 11 FLV files, 9 ASF files, 4 RealMedia files,
 6 Ogg files, 4 DV files, 3 GXF files
-and 11 MXF files, and compares every packet. It also seeks in longer files, and needs
+11 MXF files and 4 WTV files, and compares every packet. It also seeks in longer files, and needs
 2.5 GB for a large one:
 
 ```sh

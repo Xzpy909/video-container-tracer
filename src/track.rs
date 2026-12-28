@@ -251,6 +251,12 @@ pub enum Codec {
     /// Kate, which has text with styles and pictures. The
     /// [configuration](Track::config) has all headers, as for Theora.
     Kate,
+    /// Captions of North America (CEA-608) in tracks of their own, as WTV and DVR-MS
+    /// have them. A packet is a pair of bytes with parity.
+    Cea608,
+    /// Captions of digital television in North America (CEA-708), as in WTV and
+    /// DVR-MS. A packet is one of `DTVCC`, from its header on.
+    Cea708,
     /// The lines of television outside of the picture (VBI), as SMPTE ST 436 stores
     /// them. They can have teletext or captions.
     Vbi,
@@ -277,7 +283,7 @@ impl Codec {
             | Nellymoser | FlashAdpcm | ALaw | MuLaw | Ra144 | Ra288 | Cook | Sipr | Atrac3
             | Ralf => TrackKind::Audio,
             Pgs | TextSt | DvbSubtitle | Teletext | DvdSubtitle | SvcdSubtitle | CvdSubtitle
-            | Xsub | SubtitleFile | Text | Kate => TrackKind::Subtitle,
+            | Xsub | SubtitleFile | Text | Kate | Cea608 | Cea708 => TrackKind::Subtitle,
             Vbi | Ancillary | Other => TrackKind::Other,
         }
     }
@@ -367,9 +373,9 @@ pub struct Descriptor {
 
 impl Track {
     /// The number of the track in the file. For MPEG-TS this is the PID, and
-    /// for AVI, ASF, RealMedia and MXF the number of the stream. Two
+    /// for AVI, ASF, RealMedia, MXF, WTV and DVR-MS the number of the stream. Two
     /// tracks have the same one if they are mixed, as TrueHD and AC-3 are on
-    /// Blu-ray discs.
+    /// Blu-ray discs, and both kinds of captions in WTV and DVR-MS.
     ///
     /// For program streams it is the stream ID, such as `0xe0` for video. If
     /// several tracks share that, the number of the track follows it, such as
@@ -408,20 +414,20 @@ impl Track {
         self.stream_type
     }
 
-    /// The four letters that stand for the codec of a video track in AVI, OGM or
-    /// ASF, such as `DX50`, or of a track in FLV with Enhanced RTMP, such as `hvc1`, or in
-    /// RealMedia, such as `cook`.
+    /// The four letters that stand for the codec of a video track in AVI, OGM, ASF,
+    /// WTV or DVR-MS, such as `DX50`, or of a track in FLV with Enhanced RTMP, such as
+    /// `hvc1`, or in RealMedia, such as `cook`.
     pub fn fourcc(&self) -> Option<[u8; 4]> {
         self.fourcc
     }
 
-    /// The number that stands for the codec of an audio track in AVI, OGM or ASF
-    /// (`wFormatTag`), such as 0x55 for MP3.
+    /// The number that stands for the codec of an audio track in AVI, OGM, ASF, WTV or
+    /// DVR-MS (`wFormatTag`), such as 0x55 for MP3.
     pub fn format_tag(&self) -> Option<u16> {
         self.format_tag
     }
 
-    /// The format of a track in AVI, OGM or ASF, as decoders of Windows need it:
+    /// The format of a track in AVI, OGM, ASF, WTV or DVR-MS, as decoders of Windows need it:
     /// `BITMAPINFOHEADER` for video, `WAVEFORMATEX` for sound, and what comes
     /// after them.
     pub fn windows_format(&self) -> Option<&[u8]> {
@@ -439,7 +445,8 @@ impl Track {
     }
 
     /// The label of SMPTE for how the contents of a track in MXF are coded, or else
-    /// for how they are stored.
+    /// for how they are stored. For WTV and DVR-MS, it is the identifier of Windows for
+    /// this, as in the file (`subtype` of `AM_MEDIA_TYPE`).
     pub fn label(&self) -> Option<[u8; 16]> {
         self.label
     }
@@ -477,8 +484,8 @@ impl Track {
     }
 
     /// Whether the track is encrypted at the start of the file. Encrypted parts
-    /// are left out. Tracks of ASF files that are protected with DRM have no
-    /// packets.
+    /// are left out. Tracks of ASF, WTV and DVR-MS files that are protected
+    /// with DRM have no packets.
     pub fn is_encrypted(&self) -> bool {
         self.is_encrypted
     }
@@ -488,7 +495,7 @@ impl Track {
         &self.subtitle_pages
     }
 
-    /// Everything that the program map says about the track.
+    /// Everything that the program map says about the track, or what WTV keeps of it.
     pub fn descriptors(&self) -> &[Descriptor] {
         &self.descriptors
     }

@@ -6,8 +6,9 @@
 //! a network. These contain media objects, which are pictures or sound, or parts of
 //! them.
 
-mod header;
-mod packet;
+pub(crate) mod file;
+pub(crate) mod header;
+pub(crate) mod packet;
 mod seek;
 mod video;
 
@@ -18,9 +19,10 @@ use crate::frames::{Framer, Mark, reduced};
 use crate::lengths::Lengths;
 use crate::source::Source;
 use crate::windows::{Bitmap, Wave, u16_at, video_codec};
-use crate::{Codec, Error, Packet, Result, Track, TrackKind, VideoInfo};
-use header::{Extension, Headers, Kind, OBJECT, Spread, u64_at};
-use packet::{DataPacket, Payload};
+use crate::{Codec, Packet, Result, Track, TrackKind, VideoInfo};
+use file::{Loaded, Packets};
+use header::{Extension, Headers, Kind, Spread};
+use packet::Payload;
 use video::Video;
 
 /// Tells ASF from other files.
@@ -32,32 +34,14 @@ pub(crate) fn detect(start: &[u8]) -> bool {
 /// for the duration.
 const SEARCHED: u64 = 8 << 20;
 
-/// Larger packets only come from damage. Usually they have less than 64 KB.
-const MAX_PACKET: u32 = 16 << 20;
-const MIN_PACKET: u32 = 16;
-
-/// Pictures with cover art can be in the header.
-const MAX_HEADER: u64 = 256 << 20;
-
-/// How most programs start each data packet.
-const PACKET_START: [u8; 3] = [0x82, 0, 0];
-
 const MS: i64 = 1_000_000;
 
 pub(crate) struct Demuxer<R> {
-    source: Source<R>,
+    file: Packets<R>,
     tracks: Vec<Track>,
     /// For each track.
     streams: Vec<Stream>,
     packets: VecDeque<Packet>,
-    /// Where the data packets start and end.
-    start: u64,
-    end: u64,
-    packet_size: u32,
-    /// Whether all packets start with `PACKET_START`.
-    has_usual_start: bool,
-    /// Where the next data packet is.
-    position: u64,
     /// Whether everything was taken after the last data packet.
     has_ended: bool,
     /// The time in the file that counts as 0, in milliseconds.
@@ -117,83 +101,15 @@ struct Object {
     data: Vec<u8>,
 }
 
-/// A data packet with its place and contents.
-struct Loaded {
-    offset: u64,
-    data: Vec<u8>,
-    payloads: Vec<Payload>,
-}
-
-/// Reads up to a number of bytes, or less at the end of the file.
-fn read<R: Read + Seek>(source: &mut Source<R>, at: u64, size: u64) -> Result<Vec<u8>> {
-    let size = size.min(source.length().saturating_sub(at));
-    let mut data = vec![0; size as usize];
-    let count = source.read_at(at, &mut data)?;
-    data.truncate(count);
-    Ok(data)
-}
-
-/// Finds the object with the data. Returns where it is, and where it ends if that
-/// is known.
-fn find_data<R: Read + Seek>(source: &mut Source<R>, header: u64) -> Result<(u64, Option<u64>)> {
-    let mut at = header;
-    // There should be nothing in between.
-    for _ in 0..16 {
-        let object = read(source, at, OBJECT as u64)?;
-        let Some(size) = u64_at(&object, 16) else {
-            break;
-        };
-        let end = at.checked_add(size);
-        if object.starts_with(&header::DATA) {
-            // If the recording was interrupted, the size is still missing.
-            return Ok((at, end.filter(|_| size > DATA_HEADER)));
-        }
-        match end {
-            Some(end) if size >= OBJECT as u64 => at = end,
-            _ => break,
-        }
-    }
-    // The size of the header can be wrong.
-    const NEAR: u64 = 1 << 20;
-    let data = read(source, 0, NEAR)?;
-    let mut windows = data.windows(header::DATA.len());
-    let at = windows.position(|window| window == header::DATA);
-    Ok((at.ok_or(Error::Invalid("there is no data"))? as u64, None))
-}
-
-/// The data object has its type and size, an identifier, the number of packets and
-/// two other bytes before the packets.
-const DATA_HEADER: u64 = 50;
-
 impl<R: Read + Seek> Demuxer<R> {
-    pub fn open(mut source: Source<R>) -> Result<Demuxer<R>> {
-        const HEADER: u64 = 30;
-        let start = read(&mut source, 0, HEADER)?;
-        let size = u64_at(&start, 16).ok_or(Error::Invalid("ASF header"))?;
-        let (at, data_end) = find_data(&mut source, size)?;
-        let header_end = at.clamp(HEADER, MAX_HEADER);
-        let header = read(&mut source, HEADER, header_end - HEADER)?;
-        let length = source.length();
-        let start = at + DATA_HEADER;
-        let end = data_end.unwrap_or(length).min(length);
-        let headers = header::parse(&header, data_end.unwrap_or(length).saturating_sub(start))?;
-        if headers.streams.is_empty() {
-            return Err(Error::Invalid("there are no tracks"));
-        }
-        if !(MIN_PACKET..=MAX_PACKET).contains(&headers.packet_size) {
-            return Err(Error::Invalid("size of ASF packets"));
-        }
-        let has_usual_start = read(&mut source, start, 3)? == PACKET_START;
+    pub fn open(source: Source<R>) -> Result<Demuxer<R>> {
+        let opened = Packets::open(source)?;
+        let (headers, data_end) = (opened.headers, opened.data_end);
         let mut demuxer = Demuxer {
-            source,
+            file: opened.packets,
             tracks: Vec::new(),
             streams: Vec::new(),
             packets: VecDeque::new(),
-            start,
-            end,
-            packet_size: headers.packet_size,
-            has_usual_start,
-            position: start,
             has_ended: false,
             base: i64::try_from(headers.preroll)
                 .unwrap_or(0)
@@ -205,7 +121,7 @@ impl<R: Read + Seek> Demuxer<R> {
             demuxer.add_stream(stream);
         }
         demuxer.learn(&headers)?;
-        let is_complete = data_end.is_some_and(|end| end <= length);
+        let is_complete = data_end.is_some_and(|end| end <= demuxer.file.source.length());
         demuxer.duration = match headers.duration.filter(|_| is_complete) {
             Some(duration) => i64::try_from(duration)
                 .ok()
@@ -217,7 +133,7 @@ impl<R: Read + Seek> Demuxer<R> {
         }
         demuxer.indexes.resize_with(demuxer.streams.len(), || None);
         demuxer.reset();
-        demuxer.position = demuxer.start;
+        demuxer.file.position = demuxer.file.start;
         Ok(demuxer)
     }
 
@@ -279,7 +195,7 @@ impl<R: Read + Seek> Demuxer<R> {
                 let video = Video::new(track.codec, track.config());
                 Contents::Video(Box::new(video), lengths)
             }
-            Kind::Other => Contents::Whole,
+            Kind::Binary | Kind::Other => Contents::Whole,
         };
         track.config = track.config.filter(|config| !config.is_empty());
         self.tracks.push(track);
@@ -305,8 +221,8 @@ impl<R: Read + Seek> Demuxer<R> {
         const ENOUGH: usize = 100;
         let mut counts = vec![0; self.streams.len()];
         let mut first: Option<i64> = None;
-        let end = self.end.min(self.start.saturating_add(SEARCHED));
-        while self.position < end {
+        let end = self.file.end.min(self.file.start.saturating_add(SEARCHED));
+        while self.file.position < end {
             let is_waiting = |(stream, &count): (&Stream, &usize)| match &stream.contents {
                 Contents::Video(video, _) => {
                     count < if video.is_curious() { ENOUGH } else { 1 } && !stream.is_encrypted
@@ -352,16 +268,16 @@ impl<R: Read + Seek> Demuxer<R> {
 
     /// Finds the end of the last pictures and sound.
     fn find_duration(&mut self) -> Result<Option<i64>> {
-        let size = u64::from(self.packet_size);
-        let count = (self.end - self.start.min(self.end)).div_ceil(size);
+        let size = u64::from(self.file.packet_size);
+        let count = (self.file.end - self.file.start.min(self.file.end)).div_ceil(size);
         let mut last = count;
         let mut step = 1;
         let mut ends = vec![None; self.streams.len()];
         while last > 0 && (count - last) * size < SEARCHED {
             let first = last.saturating_sub(step);
-            self.position = self.start + first * size;
-            let end = self.start + last * size;
-            while self.position < end {
+            self.file.position = self.file.start + first * size;
+            let end = self.file.start + last * size;
+            while self.file.position < end {
                 let Some(loaded) = self.load()? else {
                     break;
                 };
@@ -462,38 +378,7 @@ impl<R: Read + Seek> Demuxer<R> {
     /// Reads the data packet at the current position, or the next one after a
     /// damaged part.
     fn load(&mut self) -> Result<Option<Loaded>> {
-        let size = u64::from(self.packet_size);
-        let mut is_damaged = false;
-        let loaded = loop {
-            if self.position >= self.end {
-                break None;
-            }
-            let offset = self.position;
-            let mut data = read(&mut self.source, offset, size.min(self.end - offset))?;
-            if data.is_empty() {
-                // The file has become shorter.
-                self.position = self.end;
-                break None;
-            }
-            self.position = offset + size;
-            let count = data.len();
-            // The rest of a file that was cut off counts as contents.
-            data.resize(size as usize, 0);
-            if let Some(mut packet) = self.parse(&data) {
-                is_damaged |= packet.is_damaged;
-                for payload in &mut packet.payloads {
-                    payload.data.end = payload.data.end.min(count);
-                    payload.data.start = payload.data.start.min(payload.data.end);
-                }
-                break Some(Loaded {
-                    offset,
-                    data,
-                    payloads: packet.payloads,
-                });
-            }
-            is_damaged = true;
-            self.position = self.find_packet(offset)?;
-        };
+        let (loaded, is_damaged) = self.file.load()?;
         if is_damaged {
             for stream in &mut self.streams {
                 if let Contents::Sound(framer) = &mut stream.contents {
@@ -502,32 +387,6 @@ impl<R: Read + Seek> Demuxer<R> {
             }
         }
         Ok(loaded)
-    }
-
-    fn parse(&self, data: &[u8]) -> Option<DataPacket> {
-        let is_usual = data.starts_with(&PACKET_START);
-        (is_usual || !self.has_usual_start)
-            .then(|| DataPacket::parse(data))
-            .flatten()
-    }
-
-    /// Finds the next data packet after a damaged one. If something was removed or
-    /// added, it may be at any place.
-    fn find_packet(&mut self, damaged: u64) -> Result<u64> {
-        let size = self.packet_size as usize;
-        let next = damaged + size as u64;
-        let data = read(&mut self.source, damaged, 4 * size as u64)?;
-        let is_packet = |at: usize| {
-            let data = data.get(at..at + size);
-            data.and_then(|data| self.parse(data))
-                .is_some_and(|packet| !packet.is_damaged)
-        };
-        if data.len() < 2 * size || is_packet(size) {
-            return Ok(next);
-        }
-        let mut places = (1..2 * size).filter(|&at| data[at..].starts_with(&PACKET_START));
-        let found = places.find(|&at| is_packet(at) && is_packet(at + size));
-        Ok(found.map_or(next, |at| damaged + at as u64))
     }
 
     /// The track that a payload belongs to, unless it is encrypted.

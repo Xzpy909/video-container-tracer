@@ -1043,6 +1043,67 @@ fn ogg_matches_ffmpeg() {
     }
 }
 
+#[test]
+#[ignore = "needs FFmpeg"]
+fn wtv_matches_ffmpeg() {
+    use Codec::*;
+    for (name, options, codecs) in [
+        (
+            "mpeg2.wtv",
+            "-c:v mpeg2video -bf 2 -g 25 -c:a mp2",
+            [Mpeg2Video, Mp3],
+        ),
+        (
+            "large.wtv",
+            "-c:v mpeg2video -bf 2 -g 25 -b:v 20M -s 720x576 -c:a ac3",
+            [Mpeg2Video, Ac3],
+        ),
+        (
+            "h264.wtv",
+            "-c:v libx264 -bf 2 -g 25 -pix_fmt yuv420p -c:a ac3",
+            [H264, Ac3],
+        ),
+        (
+            "mp3.wtv",
+            "-c:v mpeg2video -bf 0 -g 25 -c:a libmp3lame",
+            [Mpeg2Video, Mp3],
+        ),
+    ] {
+        let (data, list, _) = make(name, 4, options);
+        let mut reader = open(data);
+        assert_eq!(reader.format(), Format::Wtv, "{name}");
+        let duration = reader.duration().unwrap();
+        let expected = 4_000_000_000;
+        assert!(
+            (duration - expected).abs() < 100_000_000,
+            "{name}: {duration}"
+        );
+        let all = packets(&mut reader);
+        let found: Vec<_> = reader.tracks().iter().map(|track| track.codec()).collect();
+        assert_eq!(found, codecs, "{name}");
+        let theirs: Vec<Vec<&str>> = list.lines().map(|line| line.split(',').collect()).collect();
+        let times = theirs.iter().filter_map(|line| line[1].parse::<i64>().ok());
+        let start = times.min().unwrap();
+        for (index, codec) in codecs.iter().enumerate() {
+            let ours: Vec<_> = all.iter().filter(|p| p.track == index).collect();
+            let number = index.to_string();
+            let theirs: Vec<_> = theirs.iter().filter(|line| line[0] == number).collect();
+            println!("{name}: {:?}, {} packets", codec, ours.len());
+            assert_eq!(ours.len(), theirs.len(), "{name}: track {index}");
+            for (packet, line) in ours.iter().zip(theirs) {
+                let expected = (line[1].parse::<i64>().unwrap() - start) * 100;
+                let distance = packet.time.unwrap() - expected;
+                assert!(distance.abs() <= 1000, "{name}: {distance} {line:?}");
+                assert_eq!(packet.is_key, line[4].starts_with('K'), "{name}: {line:?}");
+                assert!(!packet.is_damaged, "{name}: {line:?}");
+                let hash = format!("CRC32:{:08x}", crc32(&packet.data));
+                assert_eq!(hash, line[5], "{name}: {line:?}");
+            }
+        }
+        seek_everywhere(name, &mut reader, &all, 4000);
+    }
+}
+
 /// DV and GXF, which FFmpeg only makes with the size of TV.
 #[test]
 #[ignore = "needs FFmpeg"]

@@ -2,7 +2,7 @@ use std::io::{Read, Seek};
 
 use crate::source::Source;
 use crate::ts::layout::Layout;
-use crate::{Result, Track, asf, avi, dv, flv, mxf, ogg, ps, raw, rm, server, ts};
+use crate::{Result, Track, asf, avi, dv, flv, media_center, mxf, ogg, ps, raw, rm, server, ts};
 
 /// The formats that this crate reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -40,18 +40,27 @@ pub enum Format {
     /// MXF, from professional cameras, broadcasters, editing programs and digital
     /// cinema.
     Mxf,
+    /// WTV, the recordings of Windows Media Center since 2008.
+    Wtv,
+    /// DVR-MS, the recordings of Windows Media Center before that.
+    DvrMs,
 }
 
 impl Format {
     /// Tells the format of a file from its start. Give at least 2 KB of it, or
     /// all of a smaller file, and more if there may be something else before the
-    /// contents.
+    /// contents. [`Format::DvrMs`] can look like [`Format::Asf`] with less than
+    /// 128 KB.
     pub fn detect(start: &[u8]) -> Option<Format> {
         if avi::detect(start) {
             return Some(Format::Avi);
         }
         if flv::detect(start) {
             return Some(Format::Flv);
+        }
+        // DVR-MS is a kind of ASF.
+        if let Some(format) = media_center::detect(start) {
+            return Some(format);
         }
         if asf::detect(start) {
             return Some(Format::Asf);
@@ -101,6 +110,7 @@ enum Demuxer<R> {
     Dv(Box<dv::Demuxer<R>>),
     Server(Box<server::Demuxer<R>>),
     Mxf(Box<mxf::Demuxer<R>>),
+    MediaCenter(Box<media_center::Demuxer<R>>),
 }
 
 /// Calls a method of the demuxer.
@@ -118,6 +128,7 @@ macro_rules! demuxer {
             Demuxer::Dv($demuxer) => $call,
             Demuxer::Server($demuxer) => $call,
             Demuxer::Mxf($demuxer) => $call,
+            Demuxer::MediaCenter($demuxer) => $call,
         }
     };
     (ref $reader:expr, $demuxer:ident => $call:expr) => {
@@ -133,6 +144,7 @@ macro_rules! demuxer {
             Demuxer::Dv($demuxer) => $call,
             Demuxer::Server($demuxer) => $call,
             Demuxer::Mxf($demuxer) => $call,
+            Demuxer::MediaCenter($demuxer) => $call,
         }
     };
 }
@@ -158,11 +170,11 @@ pub struct Packet {
     /// The first packets of Opus in Ogg can have a time before 0, because all of
     /// what is decoded from there is thrown away.
     pub time: Option<i64>,
-    /// When to decode it, if that is different from `time`. RealMedia does not tell
-    /// it.
+    /// When to decode it, if that is different from `time`. RealMedia, WTV and DVR-MS
+    /// do not tell it.
     pub decode_time: Option<i64>,
     /// How long it lasts. This is known for most sound, for subtitles in AVI, OGM
-    /// and Ogg, for video in AVI, Ogg and DV, and for some video in ASF.
+    /// and Ogg, for captions in WTV and DVR-MS, for video in AVI, Ogg and DV, and for some video in ASF.
     pub duration: Option<i64>,
     /// How much of the start of the decoded sound to throw away.
     pub trim_start: i64,
@@ -234,6 +246,10 @@ impl<R: Read + Seek> Reader<R> {
             Some(format @ Format::Mxf) => {
                 (format, Demuxer::Mxf(Box::new(mxf::Demuxer::open(source)?)))
             }
+            Some(format @ (Format::Wtv | Format::DvrMs)) => {
+                let demuxer = media_center::Demuxer::open(source, format)?;
+                (format, Demuxer::MediaCenter(Box::new(demuxer)))
+            }
             Some(format @ (Format::MpegPs | Format::VideoCd)) => {
                 let demuxer = ps::Demuxer::open(source, format)?;
                 (format, Demuxer::Ps(Box::new(demuxer)))
@@ -277,7 +293,8 @@ impl<R: Read + Seek> Reader<R> {
             | Demuxer::Ogg(_)
             | Demuxer::Dv(_)
             | Demuxer::Server(_)
-            | Demuxer::Mxf(_) => &[],
+            | Demuxer::Mxf(_)
+            | Demuxer::MediaCenter(_) => &[],
         }
     }
 
