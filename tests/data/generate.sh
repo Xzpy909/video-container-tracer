@@ -37,6 +37,8 @@ make clip.flv $h264 -c:a aac -b:a 24k
 make flash.flv -c:v flv1 -b:v 60k -g 12 -c:a libmp3lame -ar 22050 -ac 1 -b:a 32k
 # Windows Media.
 make clip.wmv -c:v wmv2 -b:v 60k -g 12 -c:a wmav2 -ac 1 -b:a 32k
+# RealVideo G2 and AC-3.
+make clip.rm -c:v rv20 -b:v 60k -g 12 -c:a ac3 -ac 1 -b:a 32k
 # Ogg with Theora and Vorbis, and with VP8 and Opus.
 make clip.ogv -c:v libtheora -b:v 60k -g 12 -c:a libvorbis -ac 1 -q:a 0
 make vp8.ogv -c:v libvpx -b:v 60k -g 12 -c:a libopus -ac 1 -b:a 16k

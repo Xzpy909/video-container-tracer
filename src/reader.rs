@@ -2,7 +2,7 @@ use std::io::{Read, Seek};
 
 use crate::source::Source;
 use crate::ts::layout::Layout;
-use crate::{Result, Track, asf, avi, flv, ogg, ps, raw, ts};
+use crate::{Result, Track, asf, avi, flv, ogg, ps, raw, rm, ts};
 
 /// The formats that this crate reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -27,6 +27,8 @@ pub enum Format {
     Flv,
     /// ASF, also known as WMV and WMA.
     Asf,
+    /// RealMedia, and files with RealAudio only.
+    RealMedia,
     /// Ogg, also in its older variant OGM.
     Ogg,
 }
@@ -44,6 +46,9 @@ impl Format {
         }
         if asf::detect(start) {
             return Some(Format::Asf);
+        }
+        if rm::detect(start) {
+            return Some(Format::RealMedia);
         }
         if ogg::detect(start) {
             return Some(Format::Ogg);
@@ -72,6 +77,7 @@ enum Demuxer<R> {
     Avi(Box<avi::Demuxer<R>>),
     Flv(Box<flv::Demuxer<R>>),
     Asf(Box<asf::Demuxer<R>>),
+    Rm(Box<rm::Demuxer<R>>),
     Ogg(Box<ogg::Demuxer<R>>),
 }
 
@@ -85,6 +91,7 @@ macro_rules! demuxer {
             Demuxer::Avi($demuxer) => $call,
             Demuxer::Flv($demuxer) => $call,
             Demuxer::Asf($demuxer) => $call,
+            Demuxer::Rm($demuxer) => $call,
             Demuxer::Ogg($demuxer) => $call,
         }
     };
@@ -96,6 +103,7 @@ macro_rules! demuxer {
             Demuxer::Avi($demuxer) => $call,
             Demuxer::Flv($demuxer) => $call,
             Demuxer::Asf($demuxer) => $call,
+            Demuxer::Rm($demuxer) => $call,
             Demuxer::Ogg($demuxer) => $call,
         }
     };
@@ -118,7 +126,8 @@ pub struct Packet {
     /// The first packets of Opus in Ogg can have a time before 0, because all of
     /// what is decoded from there is thrown away.
     pub time: Option<i64>,
-    /// When to decode it, if that is different from `time`.
+    /// When to decode it, if that is different from `time`. RealMedia does not tell
+    /// it.
     pub decode_time: Option<i64>,
     /// How long it lasts. This is known for most sound, for subtitles in AVI, OGM
     /// and Ogg, for video in AVI and Ogg, and for some video in ASF.
@@ -177,6 +186,9 @@ impl<R: Read + Seek> Reader<R> {
             Some(format @ Format::Asf) => {
                 (format, Demuxer::Asf(Box::new(asf::Demuxer::open(source)?)))
             }
+            Some(format @ Format::RealMedia) => {
+                (format, Demuxer::Rm(Box::new(rm::Demuxer::open(source)?)))
+            }
             Some(format @ Format::Ogg) => {
                 (format, Demuxer::Ogg(Box::new(ogg::Demuxer::open(source)?)))
             }
@@ -203,20 +215,25 @@ impl<R: Read + Seek> Reader<R> {
 
     /// All tracks. Other methods take an index in this list.
     ///
-    /// In recordings of broadcasts, on DVDs, in FLV and in joined Ogg files, tracks
-    /// can appear in the middle.
-    /// They are added to the end when [`Reader::next_packet`] gets there.
+    /// In recordings of broadcasts, on DVDs, in FLV, RealMedia and joined Ogg files,
+    /// tracks can appear in the middle. They are added to the end when
+    /// [`Reader::next_packet`] gets there.
     pub fn tracks(&self) -> &[Track] {
         demuxer!(ref self, demuxer => demuxer.tracks())
     }
 
-    /// The programs that the tracks belong to. AVI, FLV, ASF and Ogg have none.
+    /// The programs that the tracks belong to. AVI, FLV, ASF, RealMedia and Ogg
+    /// have none.
     pub fn programs(&self) -> &[Program] {
         match &self.demuxer {
             Demuxer::Ts(demuxer) => demuxer.programs(),
             Demuxer::Ps(demuxer) => demuxer.programs(),
             Demuxer::Raw(demuxer) => demuxer.programs(),
-            Demuxer::Avi(_) | Demuxer::Flv(_) | Demuxer::Asf(_) | Demuxer::Ogg(_) => &[],
+            Demuxer::Avi(_)
+            | Demuxer::Flv(_)
+            | Demuxer::Asf(_)
+            | Demuxer::Rm(_)
+            | Demuxer::Ogg(_) => &[],
         }
     }
 

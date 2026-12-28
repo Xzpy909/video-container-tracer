@@ -568,6 +568,148 @@ impl Asf {
     }
 }
 
+/// A RealMedia file that is being written.
+#[derive(Default)]
+pub struct Rm {
+    /// The `MDPR` objects.
+    headers: Vec<u8>,
+    /// The packets of each `DATA` object.
+    data: Vec<(u32, Vec<u8>)>,
+}
+
+fn rm_object(kind: &[u8; 4], contents: &[u8]) -> Vec<u8> {
+    let size = contents.len() as u32 + 10;
+    [&kind[..], &size.to_be_bytes(), &[0, 0], contents].concat()
+}
+
+impl Rm {
+    /// Describes a stream.
+    pub fn stream(&mut self, number: u16, kind: &str, header: &[u8]) {
+        let mut data = number.to_be_bytes().to_vec();
+        data.extend([0; 28]);
+        data.push(9);
+        data.extend(b"Moonforge");
+        data.push(kind.len() as u8);
+        data.extend(kind.as_bytes());
+        data.extend((header.len() as u32).to_be_bytes());
+        data.extend(header);
+        self.headers.extend(rm_object(b"MDPR", &data));
+    }
+
+    /// The header of video with 64x48 pixels.
+    pub fn video(fourcc: &[u8; 4]) -> Vec<u8> {
+        let mut data = 34u32.to_be_bytes().to_vec();
+        data.extend(b"VIDO");
+        data.extend(fourcc);
+        data.extend([0, 64, 0, 48, 0, 12, 0, 0, 0, 0, 0, 25, 0, 0]);
+        // The second number is the version of the encoder.
+        data.extend([0, 0, 0, 0, 0x20, 0x20, 0, 0]);
+        data
+    }
+
+    /// The header of sound with 8000 samples per second. The order of the frames
+    /// covers `rows` packets with a size of `row`.
+    pub fn sound(
+        fourcc: &[u8; 4],
+        order: &[u8; 4],
+        [rows, row, frame]: [u16; 3],
+        config: &[u8],
+    ) -> Vec<u8> {
+        let mut data = b".ra\xfd\0\x05\0\0.ra5".to_vec();
+        data.resize(24, 0);
+        data.extend(u32::from(frame).to_be_bytes());
+        data.resize(40, 0);
+        for size in [rows, row, frame] {
+            data.extend(size.to_be_bytes());
+        }
+        data.resize(54, 0);
+        data.extend([0x1f, 0x40, 0, 0, 0, 16, 0, 1]);
+        data.extend(order);
+        data.extend(fourcc);
+        data.extend([0; 4]);
+        data.extend((config.len() as u32).to_be_bytes());
+        data.extend(config);
+        let size = data.len() as u32 - 16;
+        data[18..22].copy_from_slice(&size.to_be_bytes());
+        data
+    }
+
+    /// Several headers for one stream, and which one each rule stands for.
+    pub fn several(rules: &[u16], headers: &[Vec<u8>]) -> Vec<u8> {
+        let mut data = b"MLTI".to_vec();
+        data.extend((rules.len() as u16).to_be_bytes());
+        data.extend(rules.iter().flat_map(|rule| rule.to_be_bytes()));
+        data.extend((headers.len() as u16).to_be_bytes());
+        for header in headers {
+            data.extend((header.len() as u32).to_be_bytes());
+            data.extend(header);
+        }
+        data
+    }
+
+    /// Starts another `DATA` object.
+    pub fn part(&mut self) {
+        self.data.push((0, Vec::new()));
+    }
+
+    fn packet(&mut self, header: &[u8], data: &[u8], version: u8) {
+        if self.data.is_empty() {
+            self.part();
+        }
+        let (count, out) = self.data.last_mut().unwrap();
+        *count += 1;
+        let size = (4 + header.len() + data.len()) as u16;
+        out.extend([0, version]);
+        out.extend(size.to_be_bytes());
+        out.extend(header);
+        out.extend(data);
+    }
+
+    /// Adds a packet with a time in milliseconds.
+    pub fn add(&mut self, stream: u16, time: u32, is_key: bool, data: &[u8]) {
+        let mut header = stream.to_be_bytes().to_vec();
+        header.extend(time.to_be_bytes());
+        header.extend([0, u8::from(is_key) << 1]);
+        self.packet(&header, data, 0);
+    }
+
+    /// Adds a packet with a rule, as in recordings of streams.
+    pub fn add_with_rule(&mut self, stream: u16, time: u32, rule: u16, data: &[u8]) {
+        let mut header = stream.to_be_bytes().to_vec();
+        header.extend(time.to_be_bytes());
+        header.extend(rule.to_be_bytes());
+        header.push(0);
+        self.packet(&header, data, 1);
+    }
+
+    pub fn write(&self) -> Vec<u8> {
+        let mut out = b".RMF\0\0\0\x12\0\0\0\0\0\0\0\0\0\0".to_vec();
+        let start = out.len() + 50 + self.headers.len();
+        let sizes = self.data.iter().map(|(_, data)| data.len() + 18);
+        let end = start + sizes.sum::<usize>();
+        let mut properties = vec![0; 28];
+        properties.extend((end as u32).to_be_bytes());
+        properties.extend((start as u32).to_be_bytes());
+        properties.extend([0; 4]);
+        out.extend(rm_object(b"PROP", &properties));
+        out.extend(&self.headers);
+        for (number, (count, data)) in self.data.iter().enumerate() {
+            let next = out.len() + 18 + data.len();
+            let next = if number + 1 < self.data.len() {
+                next
+            } else {
+                0
+            };
+            let mut contents = count.to_be_bytes().to_vec();
+            contents.extend((next as u32).to_be_bytes());
+            contents.extend(data);
+            out.extend(rm_object(b"DATA", &contents));
+        }
+        out.extend(rm_object(b"INDX", &[0; 10]));
+        out
+    }
+}
+
 /// An Ogg file that is being written.
 #[derive(Default)]
 pub struct Ogg {

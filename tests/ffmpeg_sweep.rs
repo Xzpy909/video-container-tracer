@@ -915,6 +915,56 @@ fn asf_matches_ffmpeg() {
     }
 }
 
+#[test]
+#[ignore = "needs FFmpeg"]
+fn rm_matches_ffmpeg() {
+    use Codec::*;
+    for (name, options, codecs) in [
+        ("rv10.rm", "-c:v rv10 -g 25 -c:a ac3", [Rv10, Ac3]),
+        ("rv20.rm", "-c:v rv20 -g 25 -c:a ac3", [Rv20, Ac3]),
+        (
+            "large.rm",
+            "-c:v rv20 -g 25 -b:v 3M -s 352x288 -c:a ac3 -b:a 384k",
+            [Rv20, Ac3],
+        ),
+        (
+            "slow.rm",
+            "-c:v rv10 -g 25 -c:a ac3 -ac 1 -ar 32000 -b:a 32k",
+            [Rv10, Ac3],
+        ),
+    ] {
+        let (data, list, _) = make(name, 4, options);
+        let mut reader = open(data);
+        assert_eq!(reader.format(), Format::RealMedia, "{name}");
+        let duration = reader.duration().unwrap();
+        assert!(
+            (duration - 4_000_000_000).abs() < 100_000_000,
+            "{name}: {duration}"
+        );
+        let packets = packets(&mut reader);
+        let found: Vec<_> = reader.tracks().iter().map(|track| track.codec()).collect();
+        assert_eq!(found, codecs, "{name}");
+        let theirs: Vec<Vec<&str>> = list.lines().map(|line| line.split(',').collect()).collect();
+        for (index, track) in reader.tracks().iter().enumerate() {
+            let ours: Vec<_> = packets.iter().filter(|p| p.track == index).collect();
+            let number = index.to_string();
+            let theirs: Vec<_> = theirs.iter().filter(|fields| fields[0] == number).collect();
+            println!("{name}: {:?}, {} packets", track.codec(), ours.len());
+            assert_eq!(ours.len(), theirs.len(), "{name}: track {index}");
+            for (packet, fields) in ours.iter().zip(theirs) {
+                let time = packet.time.unwrap() / 1_000_000;
+                let expected: i64 = fields[1].parse().unwrap();
+                assert!((time - expected).abs() <= 1, "{name}: {time} {fields:?}");
+                assert_eq!(packet.data.len().to_string(), fields[3], "{name}");
+                assert_eq!(packet.is_key, fields[4].starts_with('K'), "{name}");
+                assert!(!packet.is_damaged, "{name}");
+                let hash = format!("CRC32:{:08x}", crc32(&packet.data));
+                assert_eq!(hash, fields[5], "{name}");
+            }
+        }
+    }
+}
+
 fn compare_ogg(name: &str, options: &str, codecs: &[Codec]) {
     let (data, list, _) = make(name, 4, options);
     let mut reader = open(data);
